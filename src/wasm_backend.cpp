@@ -5,6 +5,7 @@
 //   wasm_backend_expr.cpp - expressions
 //   wasm_backend_stmt.cpp - statements
 
+#include <initializer_list>
 #include "wasm_backend.hpp"
 #include "wasm_backend_emit.cpp"
 #include "wasm_backend_opt.cpp"
@@ -55,8 +56,14 @@ gb_internal wbAddr  wb_soa_field_addr(wbProcedure *p, Ast *expr, wbAddr addr, Se
 gb_internal wbAddr  wb_soa_swizzle_addr(wbProcedure *p, wbAddr addr, Type *type, u8 count, u8 const *indices);
 gb_internal wbAddr  wb_soa_field_elem_addr(wbProcedure *p, wbAddr soa, wbValue field, wbValue index);
 gb_internal wbAddr  wb_soa_container(wbAddr addr);
-gb_internal isize   wb_soa_field_count(Type *soa_type);
 gb_internal i64     wb_soa_elem_field_offset(Type *elem_type, isize i, Type **field_type);
+gb_internal wbAddr  wb_soa_column_of(wbProcedure *p, Ast *expr, wbAddr parent, Type *parent_type, Selection const &sel, Type *slice_type);
+gb_internal wbAddr  wb_build_soa_column_addr(wbProcedure *p, Ast *expr);
+gb_internal wbAddr  wb_build_soa_split_view_addr(wbProcedure *p, Ast *expr);
+gb_internal void    wb_soa_split_view(wbProcedure *p, wbAddr soa, i32 column, wbAddr dst);
+gb_internal void    wb_build_soa_compound_lit(wbProcedure *p, Ast *expr, wbAddr dst);
+gb_internal wbValue wb_emit_soa_array_conv(wbProcedure *p, wbValue v, Type *dst);
+gb_internal void    wb_soa_bounds_check(wbProcedure *p, wbAddr *addr);
 gb_internal wbAddr  wb_soa_container_of_expr(wbProcedure *p, Ast *expr);
 gb_internal wbAddr  wb_soa_elem_index_addr(wbProcedure *p, wbAddr addr, wbValue index, Ast *index_expr);
 gb_internal wbValue wb_soa_len(wbProcedure *p, wbAddr soa);
@@ -70,7 +77,9 @@ gb_internal void    wb_build_range_soa(wbProcedure *p, AstRangeStmt *rs, Ast *no
 
 // Diagnostics
 
-gb_internal void wb_unsupported(wbProcedure *p, Ast *node, char const *what) {
+gb_internal wbValue wb_value_invalid(void);
+
+gb_internal wbValue wb_unsupported(wbProcedure *p, Ast *node, char const *what) {
 	p->failed = true;
 	p->module->error_count++;
 	if (node != nullptr) {
@@ -80,15 +89,29 @@ gb_internal void wb_unsupported(wbProcedure *p, Ast *node, char const *what) {
 	} else {
 		gb_printf_err("wasm backend: unsupported %s\n", what);
 	}
+	return wb_value_invalid();
 }
 
-gb_internal void wb_unsupported_type(wbProcedure *p, Ast *node, Type *t) {
+gb_internal wbValue wb_unsupported_type(wbProcedure *p, Ast *node, Type *t) {
 	p->failed = true;
 	p->module->error_count++;
 	gbString s = type_to_string(t);
 	Token token = node != nullptr ? ast_token(node) : (p->entity != nullptr ? p->entity->token : Token{});
 	error(token, "wasm backend: unsupported type '%s'", s);
 	gb_string_free(s);
+	return wb_value_invalid();
+}
+
+gb_internal wbAddr wb_unsupported_addr(wbProcedure *p, Ast *node, char const *what) {
+	wb_unsupported(p, node, what);
+	wbAddr invalid = {};
+	return invalid;
+}
+
+gb_internal wbAddr wb_unsupported_type_addr(wbProcedure *p, Ast *node, Type *t) {
+	wb_unsupported_type(p, node, t);
+	wbAddr invalid = {};
+	return invalid;
 }
 
 // Types
@@ -740,6 +763,36 @@ gb_internal wbValue wb_value_invalid(void) {
 	return v;
 }
 
+gb_internal wbOp wb_int_opcode(wbValType vt, wbOp op32) {
+	if (vt != wbValType_i64) {
+		return op32;
+	}
+	if (op32 >= wbOp_i32_eqz && op32 <= wbOp_i32_ge_u) {
+		return cast(wbOp)(op32 - wbOp_i32_eqz + wbOp_i64_eqz);
+	}
+	GB_ASSERT(op32 >= wbOp_i32_clz && op32 <= wbOp_i32_rotr);
+	return cast(wbOp)(op32 - wbOp_i32_clz + wbOp_i64_clz);
+}
+
+gb_internal void wb_int_op(wbProcedure *p, wbValType vt, wbOp op32) {
+	wb_op(p, wb_int_opcode(vt, op32));
+}
+
+gb_internal void wb_int_const(wbProcedure *p, wbValType vt, i64 v) {
+	if (vt == wbValType_i64) {
+		wb_i64_const(p, v);
+	} else {
+		wb_i32_const(p, cast(i32)v);
+	}
+}
+gb_internal Array<wbValue> wb_args(std::initializer_list<wbValue> values) {
+	auto args = array_make<wbValue>(temporary_allocator(), 0, values.size());
+	for (wbValue const &v : values) {
+		array_add(&args, v);
+	}
+	return args;
+}
+
 // Pushes local[base] + offset (or the absolute address `offset`)
 gb_internal void wb_push_address(wbProcedure *p, u32 base, i32 offset) {
 	if (base == WB_NO_LOCAL) {
@@ -850,6 +903,26 @@ gb_internal wbAddr wb_addr_local(u32 index, Type *type) {
 	a.type  = type;
 	a.index = index;
 	return a;
+}
+
+gb_internal u8 const *wb_swizzle_indices(wbAddr const &addr) {
+	if (addr.swizzle_wide != nullptr) {
+		return addr.swizzle_wide;
+	}
+	return addr.swizzle_indices;
+}
+
+gb_internal void wb_swizzle_set(wbAddr *addr, isize count, u8 const *indices) {
+	addr->swizzle_count = cast(u8)count;
+	addr->swizzle_wide = nullptr;
+	if (count > 4) {
+		addr->swizzle_wide = gb_alloc_array(permanent_allocator(), u8, count);
+		gb_memmove(addr->swizzle_wide, indices, count);
+		return;
+	}
+	for (isize i = 0; i < count; i++) {
+		addr->swizzle_indices[i] = indices[i];
+	}
 }
 
 // Allocates frame storage for a value of the given type
@@ -1232,8 +1305,7 @@ gb_internal wbValue wb_addr_load_bit_field(wbProcedure *p, wbAddr addr) {
 	Type *ct = core_type(addr.type);
 	wbValType vt = wb_valtype_of(ct);
 	if (vt != wbValType_i32 && vt != wbValType_i64) {
-		wb_unsupported_type(p, p->curr_stmt, addr.type);
-		return wb_value_invalid();
+		return wb_unsupported_type(p, p->curr_stmt, addr.type);
 	}
 	i64 bit_size = addr.bit_size;
 	i64 shift    = addr.bit_offset % 8;
@@ -1362,8 +1434,9 @@ gb_internal wbValue wb_addr_load(wbProcedure *p, wbAddr addr) {
 		Type *elem = base_type(addr.type)->Array.elem;
 		i64 elem_size = type_size_of(elem);
 		wbAddr tmp = wb_add_temp(p, addr.type);
+		u8 const *swizzle = wb_swizzle_indices(addr);
 		for (u8 i = 0; i < addr.swizzle_count; i++) {
-			wb_emit_copy(p, tmp.index, tmp.offset + cast(i32)(i*elem_size), addr.index, addr.offset + cast(i32)(addr.swizzle_indices[i]*elem_size), elem);
+			wb_emit_copy(p, tmp.index, tmp.offset + cast(i32)(i*elem_size), addr.index, addr.offset + cast(i32)(swizzle[i]*elem_size), elem);
 		}
 		return wb_value_memory(tmp.index, tmp.offset, addr.type);
 	}
@@ -1409,8 +1482,9 @@ gb_internal void wb_addr_store(wbProcedure *p, wbAddr addr, wbValue v) {
 		Type *elem = base_type(addr.type)->Array.elem;
 		i64 elem_size = type_size_of(elem);
 		v = wb_value_copy(p, v);
+		u8 const *swizzle = wb_swizzle_indices(addr);
 		for (u8 i = 0; i < addr.swizzle_count; i++) {
-			wb_emit_copy(p, addr.index, addr.offset + cast(i32)(addr.swizzle_indices[i]*elem_size), v.index, v.offset + cast(i32)(i*elem_size), elem);
+			wb_emit_copy(p, addr.index, addr.offset + cast(i32)(swizzle[i]*elem_size), v.index, v.offset + cast(i32)(i*elem_size), elem);
 		}
 		break;
 	}
@@ -1547,6 +1621,36 @@ gb_internal void wb_data_write(wbModule *m, u32 addr, void const *bytes, i64 siz
 	gb_memmove(m->data.data + offset, bytes, size);
 }
 
+gb_internal void wb_const_data_register(wbModule *m, u32 addr, i64 size);
+
+gb_internal u64 wb_data_read_le(wbModule *m, u32 addr, i64 size) {
+	isize offset = cast(isize)(addr - m->data_base);
+	GB_ASSERT(offset + size <= m->data.count);
+	u64 bits = 0;
+	for (i64 i = 0; i < size; i++) {
+		bits |= cast(u64)m->data[offset + i] << (8*i);
+	}
+	return bits;
+}
+
+gb_internal u8 *wb_scratch(i64 size) {
+	u8 *bytes = gb_alloc_array(temporary_allocator(), u8, gb_max(size, 1));
+	gb_zero_size(bytes, gb_max(size, 1));
+	return bytes;
+}
+
+gb_internal u32 wb_data_add(wbModule *m, void const *bytes, i64 size, i64 align) {
+	u32 addr = wb_data_alloc(m, size, align);
+	wb_data_write(m, addr, bytes, size);
+	return addr;
+}
+
+gb_internal u32 wb_const_data_add(wbModule *m, void const *bytes, i64 size, i64 align) {
+	u32 addr = wb_data_add(m, bytes, size, align);
+	wb_const_data_register(m, addr, size);
+	return addr;
+}
+
 // NUL-terminated string bytes, deduplicated
 gb_internal u32 wb_intern_string_bytes(wbModule *m, String const &s) {
 	u32 *found = string_map_get(&m->string_bytes, s);
@@ -1565,6 +1669,11 @@ gb_internal void wb_write_le(u8 *dst, u64 bits, i64 size) {
 	}
 }
 
+gb_internal void wb_write_slice_bytes(u8 *dst, Type *slice_type, u64 data, i64 len) {
+	wb_write_le(dst, data, build_context.ptr_size);
+	wb_write_le(dst + type_offset_of(base_type(slice_type), 1, nullptr), cast(u64)len, build_context.int_size);
+}
+
 gb_internal void wb_write_const_data(wbModule *m, Type *type, ExactValue const &value, u8 *dst);
 gb_internal i64  wb_compound_lit_elem_count(Slice<Ast *> const &elems, i64 min_value = 0);
 gb_internal wbValue wb_value_copy(wbProcedure *p, wbValue v);
@@ -1579,41 +1688,34 @@ gb_internal u32 wb_intern_string16_bytes(wbModule *m, String const &s) {
 		return *found;
 	}
 	String16 s16 = string_to_string16(temporary_allocator(), s);
-	u32 addr = wb_data_alloc(m, (s16.len+1)*2, 2);
-	u8 *bytes = gb_alloc_array(temporary_allocator(), u8, (s16.len+1)*2);
+	u8 *bytes = wb_scratch((s16.len+1)*2);
 	for (isize i = 0; i < s16.len; i++) {
 		wb_write_le(bytes + 2*i, s16.text[i], 2);
 	}
-	wb_data_write(m, addr, bytes, (s16.len+1)*2);
+	u32 addr = wb_data_add(m, bytes, (s16.len+1)*2, 2);
 	string_map_set(&m->string16_bytes, s, addr);
 	return addr;
 }
 
-gb_internal u32 wb_intern_string16_value(wbModule *m, String const &s) {
-	u32 *found = string_map_get(&m->string16_values, s);
+gb_internal u32 wb_intern_value(wbModule *m, StringMap<u32> *cache, Type *type, String const &s) {
+	u32 *found = string_map_get(cache, s);
 	if (found) {
 		return *found;
 	}
-	u32 addr = wb_data_alloc(m, type_size_of(t_string16), type_align_of(t_string16));
-	u8 *bytes = gb_alloc_array(temporary_allocator(), u8, type_size_of(t_string16));
-	wb_write_const_data(m, t_string16, exact_value_string(s), bytes);
-	wb_data_write(m, addr, bytes, type_size_of(t_string16));
-	string_map_set(&m->string16_values, s, addr);
+	u8 *bytes = wb_scratch(type_size_of(type));
+	wb_write_const_data(m, type, exact_value_string(s), bytes);
+	u32 addr = wb_data_add(m, bytes, type_size_of(type), type_align_of(type));
+	string_map_set(cache, s, addr);
 	return addr;
+}
+
+gb_internal u32 wb_intern_string16_value(wbModule *m, String const &s) {
+	return wb_intern_value(m, &m->string16_values, t_string16, s);
 }
 
 // A {data, len} `string` constant in the data segment, deduplicated
 gb_internal u32 wb_intern_string_value(wbModule *m, String const &s) {
-	u32 *found = string_map_get(&m->string_values, s);
-	if (found) {
-		return *found;
-	}
-	u32 addr = wb_data_alloc(m, type_size_of(t_string), type_align_of(t_string));
-	u8 *bytes = gb_alloc_array(temporary_allocator(), u8, type_size_of(t_string));
-	wb_write_const_data(m, t_string, exact_value_string(s), bytes);
-	wb_data_write(m, addr, bytes, type_size_of(t_string));
-	string_map_set(&m->string_values, s, addr);
-	return addr;
+	return wb_intern_value(m, &m->string_values, t_string, s);
 }
 
 
@@ -2058,22 +2160,18 @@ gb_internal void wb_write_const_data(wbModule *m, Type *type, ExactValue const &
 		} else if (is_type_string16(type)) {
 			isize len16 = string_to_string16(temporary_allocator(), s).len;
 			u32 data = len16 > 0 ? wb_intern_string16_bytes(m, s) : 0;
-			wb_write_le(dst, data, build_context.ptr_size);
-			wb_write_le(dst + type_offset_of(bt, 1, nullptr), cast(u64)len16, build_context.int_size);
+			wb_write_slice_bytes(dst, bt, data, len16);
 		} else if (is_type_cstring(type)) {
 			wb_write_le(dst, wb_intern_string_bytes(m, s), size);
 		} else if (is_type_string(type)) {
 			u32 data = s.len > 0 ? wb_intern_string_bytes(m, s) : 0;
-			i64 ptr_size = build_context.ptr_size;
-			wb_write_le(dst, data, ptr_size);
-			wb_write_le(dst + type_offset_of(bt, 1, nullptr), cast(u64)s.len, build_context.int_size);
+			wb_write_slice_bytes(dst, bt, data, s.len);
 		} else if (is_type_array(bt) && s.len == size) {
 			gb_memmove(dst, s.text, s.len);
 		} else if (is_type_slice(bt)) {
 			// `#load` data: the bytes reinterpreted as the element type
 			u32 data = s.len > 0 ? wb_intern_string_bytes(m, s) : 0;
-			wb_write_le(dst, data, build_context.ptr_size);
-			wb_write_le(dst + type_offset_of(bt, 1, nullptr), cast(u64)(s.len / type_size_of(bt->Slice.elem)), build_context.int_size);
+			wb_write_slice_bytes(dst, bt, data, s.len / type_size_of(bt->Slice.elem));
 		}
 		return;
 	}
@@ -2084,8 +2182,45 @@ gb_internal void wb_write_const_data(wbModule *m, Type *type, ExactValue const &
 		if (cl->elems.count == 0) {
 			return; // zero value
 		}
+		Type *literal_type = type_of_expr(node);
+		if (literal_type != nullptr && !are_types_identical(literal_type, type) &&
+		    check_is_assignable_to_using_subtype(literal_type, type) > 0) {
+			Selection sel = {};
+			sel.index.allocator = temporary_allocator();
+			if (lookup_subtype_polymorphic_selection(type, literal_type, &sel) && !sel.indirect) {
+				i64 literal_size = type_size_of(literal_type);
+				u8 *scratch = gb_alloc_array(temporary_allocator(), u8, literal_size);
+				gb_zero_size(scratch, literal_size);
+				wb_write_const_data(m, literal_type, value, scratch);
+				i64 sub_offset = 0;
+				Type *t = literal_type;
+				for (i32 index : sel.index) {
+					Type *ft = nullptr;
+					sub_offset += type_offset_of(base_type(t), index, &ft);
+					t = ft;
+				}
+				gb_memmove(dst, scratch + sub_offset, size);
+				return;
+			}
+		}
 		switch (bt->kind) {
 		case Type_Struct: {
+			if (is_type_soa_struct(bt) && bt->Struct.soa_kind == StructSoa_Slice) {
+				Type *backing_type = cl->soa_backing;
+				if (backing_type == nullptr) {
+					return;
+				}
+				i64 backing_size = type_size_of(backing_type);
+				u8 *backing = wb_scratch(backing_size);
+				wb_write_const_data(m, backing_type, value, backing);
+				u32 addr = wb_data_add(m, backing, backing_size, type_align_of(backing_type));
+				isize n = soa_field_count(bt);
+				for (isize f = 0; f < n; f++) {
+					wb_write_le(dst + type_offset_of(bt, f, nullptr), addr + cast(u64)type_offset_of(backing_type, f, nullptr), build_context.ptr_size);
+				}
+				wb_write_le(dst + type_offset_of(bt, n, nullptr), cast(u64)backing_type->Struct.soa_count, build_context.int_size);
+				return;
+			}
 			if (is_type_soa_struct(bt)) {
 				// #soa[N]T{...}: written as the [N]T literal, then transposed into the per-field arrays
 				Type *elem_type = bt->Struct.soa_elem;
@@ -2094,7 +2229,7 @@ gb_internal void wb_write_const_data(wbModule *m, Type *type, ExactValue const &
 				u8 *aos = gb_alloc_array(temporary_allocator(), u8, count*elem_size);
 				gb_zero_size(aos, count*elem_size);
 				wb_write_const_data(m, alloc_type_array(elem_type, count), value, aos);
-				isize n = wb_soa_field_count(bt);
+				isize n = soa_field_count(bt);
 				for (isize f = 0; f < n; f++) {
 					Type *ft = nullptr;
 					i64 field_offset = wb_soa_elem_field_offset(elem_type, f, &ft);
@@ -2222,13 +2357,10 @@ gb_internal void wb_write_const_data(wbModule *m, Type *type, ExactValue const &
 				return;
 			}
 			count = gb_max(cast(i64)cl->max_count, count);
-			u8 *elems = gb_alloc_array(temporary_allocator(), u8, count*elem_size);
-			gb_zero_size(elems, count*elem_size);
+			u8 *elems = wb_scratch(count*elem_size);
 			wb_write_const_data(m, alloc_type_array(et, count), value, elems);
-			u32 addr = wb_data_alloc(m, count*elem_size, type_align_of(et));
-			wb_data_write(m, addr, elems, count*elem_size);
-			wb_write_le(dst, addr, build_context.ptr_size);
-			wb_write_le(dst + type_offset_of(bt, 1, nullptr), cast(u64)count, build_context.int_size);
+			u32 addr = wb_data_add(m, elems, count*elem_size, type_align_of(et));
+			wb_write_slice_bytes(dst, bt, addr, count);
 			return;
 		}
 		default:
@@ -2266,13 +2398,9 @@ gb_internal u32 wb_const_data_addr(wbModule *m, Type *type, ExactValue const &va
 		type = default_type(type);
 	}
 	i64 size = type_size_of(type);
-	u8 *bytes = gb_alloc_array(temporary_allocator(), u8, gb_max(size, 1));
-	gb_zero_size(bytes, gb_max(size, 1));
+	u8 *bytes = wb_scratch(size);
 	wb_write_const_data(m, type, value, bytes);
-	u32 addr = wb_data_alloc(m, size, type_align_of(type));
-	wb_data_write(m, addr, bytes, size);
-	wb_const_data_register(m, addr, size);
-	return addr;
+	return wb_const_data_add(m, bytes, size, type_align_of(type));
 }
 
 // The bytes of the data segment at `addr` when they are those of a constant
@@ -2433,8 +2561,7 @@ gb_internal u32 wb_global_addr(wbModule *m, Entity *e, Ast *init_expr = nullptr)
 		TypeAndValue tav = type_and_value_of_expr(init_expr);
 		if (tav.mode != Addressing_Invalid && tav.value.kind != ExactValue_Invalid && wb_can_serialize_const(type, tav.value)) {
 			i64 size = type_size_of(type);
-			u8 *bytes = gb_alloc_array(temporary_allocator(), u8, gb_max(size, 1));
-			gb_zero_size(bytes, gb_max(size, 1));
+			u8 *bytes = wb_scratch(size);
 			wb_write_const_data(m, type, tav.value, bytes);
 			wb_data_write(m, addr, bytes, size);
 		} else {
@@ -2478,10 +2605,25 @@ gb_internal wbValue wb_const(wbProcedure *p, Ast *node, Type *type, ExactValue c
 				wb_build_compound_lit(p, value.value_compound, tmp);
 				return wb_value_memory(tmp.index, tmp.offset, type);
 			}
-			wb_unsupported(p, node, "constant value");
-			return wb_value_invalid();
+			return wb_unsupported(p, node, "constant value");
 		}
-		return wb_value_memory(WB_NO_LOCAL, cast(i32)wb_const_data_addr(p->module, type, value), type);
+		u32 addr = wb_const_data_addr(p->module, type, value);
+		if (value.kind == ExactValue_Compound && is_type_slice(type) && !wb_is_startup_proc(p)) {
+			Type *bt = base_type(type);
+			i32 len_offset = cast(i32)type_offset_of(bt, 1, nullptr);
+			u32 data = cast(u32)wb_data_read_le(p->module, addr, build_context.ptr_size);
+			i64 len = cast(i64)wb_data_read_le(p->module, addr + len_offset, build_context.int_size);
+			if (len > 0) {
+				Type *backing_type = alloc_type_array(bt->Slice.elem, len);
+				wbAddr backing = wb_add_temp(p, backing_type);
+				wb_emit_copy(p, backing.index, backing.offset, WB_NO_LOCAL, cast(i32)data, backing_type);
+				wbAddr header = wb_add_temp(p, type);
+				wb_emit_store(p, header.index, header.offset, wb_addr_get_ptr(p, backing, t_rawptr), t_rawptr);
+				wb_emit_store(p, header.index, header.offset + len_offset, wb_value_const_int(t_int, len), t_int);
+				return wb_value_memory(header.index, header.offset, type);
+			}
+		}
+		return wb_value_memory(WB_NO_LOCAL, cast(i32)addr, type);
 	}
 	if (is_type_different_to_arch_endianness(type) && (value.kind == ExactValue_Integer || value.kind == ExactValue_Float)) {
 		// endian-specific scalar: the platform constant, byte swapped
@@ -2552,8 +2694,7 @@ gb_internal wbValue wb_const(wbProcedure *p, Ast *node, Type *type, ExactValue c
 			v.i = wb_intern_string16_bytes(p->module, value.value_string);
 			break;
 		}
-		wb_unsupported(p, node, "string constant of this type");
-		return wb_value_invalid();
+		return wb_unsupported(p, node, "string constant of this type");
 	case ExactValue_Invalid:
 		// nil
 		v.i = 0;
@@ -2574,20 +2715,17 @@ gb_internal wbValue wb_const(wbProcedure *p, Ast *node, Type *type, ExactValue c
 				break;
 			}
 		}
-		wb_unsupported(p, node, "constant value kind");
-		return wb_value_invalid();
+		return wb_unsupported(p, node, "constant value kind");
 	case ExactValue_Procedure: {
 		u32 index = 0;
 		if (!wb_const_procedure_index(p->module, p->name, value.value_procedure, &index)) {
-			wb_unsupported(p, node, "procedure constant");
-			return wb_value_invalid();
+			return wb_unsupported(p, node, "procedure constant");
 		}
 		v.i = index;
 		break;
 	}
 	default:
-		wb_unsupported(p, node, "constant value kind");
-		return wb_value_invalid();
+		return wb_unsupported(p, node, "constant value kind");
 	}
 
 	// Constants of narrow types are stored canonically (see wb_emit_normalize)
@@ -2913,14 +3051,10 @@ gb_internal void wb_build_test_main_body(wbProcedure *p) {
 	wb_addr_store(p, wb_addr_offset(slice, build_context.int_size, t_int), wb_value_const_int(t_int, info->testing_procedures.count));
 
 	Entity *runner = find_entity_in_pkg(info, str_lit("testing"), str_lit("runner"));
-	auto args = array_make<wbValue>(temporary_allocator(), 1);
-	args[0] = wb_value_memory(slice.index, slice.offset, t_slice);
-	wbValue ok = wb_emit_call(p, base_type(runner->type), wb_procedure_for_entity(m, runner), wb_value_invalid(), args);
+	wbValue ok = wb_emit_call(p, base_type(runner->type), wb_procedure_for_entity(m, runner), wb_value_invalid(), wb_args({wb_value_memory(slice.index, slice.offset, t_slice)}));
 
 	Entity *exit = find_entity_in_pkg(info, str_lit("runtime"), str_lit("exit"));
-	auto exit_args = array_make<wbValue>(temporary_allocator(), 1);
-	exit_args[0] = wb_emit_conv(p, wb_emit_arith(p, nullptr, Token_Xor, wb_emit_conv(p, ok, t_int), wb_value_const_int(t_int, 1), t_int, t_int), t_int);
-	wb_emit_call(p, base_type(exit->type), wb_procedure_for_entity(m, exit), wb_value_invalid(), exit_args);
+	wb_emit_call(p, base_type(exit->type), wb_procedure_for_entity(m, exit), wb_value_invalid(), wb_args({wb_emit_conv(p, wb_emit_arith(p, nullptr, Token_Xor, wb_emit_conv(p, ok, t_int), wb_value_const_int(t_int, 1), t_int, t_int), t_int)}));
 }
 
 // Stores the pending non-constant global initializers, in declaration

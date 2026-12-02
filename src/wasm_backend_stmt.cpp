@@ -117,6 +117,31 @@ gb_internal void wb_build_expr_list(wbProcedure *p, Slice<Ast *> const &exprs, A
 	}
 }
 
+gb_internal bool wb_expr_has_call(Ast *expr);
+
+gb_internal void wb_build_expr_list_snapshot(wbProcedure *p, Slice<Ast *> const &exprs, Array<wbValue> *values) {
+	for_array(i, exprs) {
+		bool later_call = false;
+		for (isize k = i+1; k < exprs.count; k++) {
+			if (wb_expr_has_call(exprs[k])) {
+				later_call = true;
+			}
+		}
+		wbValue v = wb_build_expr(p, exprs[i]);
+		Type *t = v.type != nullptr ? base_type(v.type) : nullptr;
+		if (t != nullptr && t->kind == Type_Tuple) {
+			for_array(j, t->Tuple.variables) {
+				array_add(values, wb_tuple_field(p, v, j));
+			}
+			continue;
+		}
+		if (later_call) {
+			v = wb_value_fresh(p, v);
+		}
+		array_add(values, v);
+	}
+}
+
 // Simple statements
 
 gb_internal void wb_build_when_stmt(wbProcedure *p, AstWhenStmt *ws) {
@@ -176,13 +201,16 @@ gb_internal void wb_build_assign_stmt(wbProcedure *p, AstAssignStmt *as, Ast *no
 			array_add(&addrs, addr);
 		}
 		auto values = array_make<wbValue>(temporary_allocator(), 0, as->lhs.count);
-		wb_build_expr_list(p, as->rhs, &values);
+		wb_build_expr_list_snapshot(p, as->rhs, &values);
 		if (values.count != addrs.count) {
 			wb_unsupported(p, node, "assignment with mismatched counts");
 			return;
 		}
 		for_array(i, values) {
 			if (addrs[i].kind != wbAddr_Invalid) {
+				if (is_type_any(addrs[i].type) && values[i].type != nullptr && !is_type_any(values[i].type)) {
+					values[i] = wb_value_fresh(p, values[i]);
+				}
 				values[i] = wb_value_fresh(p, wb_emit_conv(p, values[i], addrs[i].type));
 			}
 		}
@@ -641,122 +669,6 @@ gb_internal bool wb_range_val_is_ref(Ast *val) {
 // (`for i in 0..<len(path)`), the loop is tested once beforehand and emitted
 // twice: without the checks when the test passes, with them otherwise.
 
-// Calls `f(node)` for `node` and, if it returns true, for its descendants
-template <typename F>
-gb_internal void wb_walk_ast(Ast *node, F &&f) {
-	if (node == nullptr || !f(node)) {
-		return;
-	}
-	switch (node->kind) {
-	case Ast_ParenExpr:        wb_walk_ast(node->ParenExpr.expr, f); break;
-	case Ast_UnaryExpr:        wb_walk_ast(node->UnaryExpr.expr, f); break;
-	case Ast_BinaryExpr:
-		wb_walk_ast(node->BinaryExpr.left, f);
-		wb_walk_ast(node->BinaryExpr.right, f);
-		break;
-	case Ast_SelectorExpr:     wb_walk_ast(node->SelectorExpr.expr, f); break;
-	case Ast_ImplicitSelectorExpr: break;
-	case Ast_SelectorCallExpr: wb_walk_ast(node->SelectorCallExpr.call, f); break;
-	case Ast_IndexExpr:
-		wb_walk_ast(node->IndexExpr.expr, f);
-		wb_walk_ast(node->IndexExpr.index, f);
-		break;
-	case Ast_MatrixIndexExpr:
-		wb_walk_ast(node->MatrixIndexExpr.expr, f);
-		wb_walk_ast(node->MatrixIndexExpr.row_index, f);
-		wb_walk_ast(node->MatrixIndexExpr.column_index, f);
-		break;
-	case Ast_SliceExpr:
-		wb_walk_ast(node->SliceExpr.expr, f);
-		wb_walk_ast(node->SliceExpr.low, f);
-		wb_walk_ast(node->SliceExpr.high, f);
-		break;
-	case Ast_DerefExpr:        wb_walk_ast(node->DerefExpr.expr, f); break;
-	case Ast_CallExpr:
-		wb_walk_ast(node->CallExpr.proc, f);
-		for (Ast *arg : node->CallExpr.args) wb_walk_ast(arg, f);
-		break;
-	case Ast_FieldValue:       wb_walk_ast(node->FieldValue.value, f); break;
-	case Ast_CompoundLit:
-		for (Ast *elem : node->CompoundLit.elems) wb_walk_ast(elem, f);
-		break;
-	case Ast_TypeCast:         wb_walk_ast(node->TypeCast.expr, f); break;
-	case Ast_AutoCast:         wb_walk_ast(node->AutoCast.expr, f); break;
-	case Ast_TernaryIfExpr:
-		wb_walk_ast(node->TernaryIfExpr.cond, f);
-		wb_walk_ast(node->TernaryIfExpr.x, f);
-		wb_walk_ast(node->TernaryIfExpr.y, f);
-		break;
-	case Ast_TernaryWhenExpr:
-		wb_walk_ast(node->TernaryWhenExpr.x, f);
-		wb_walk_ast(node->TernaryWhenExpr.y, f);
-		break;
-	case Ast_OrElseExpr:
-		wb_walk_ast(node->OrElseExpr.x, f);
-		wb_walk_ast(node->OrElseExpr.y, f);
-		break;
-	case Ast_OrReturnExpr:     wb_walk_ast(node->OrReturnExpr.expr, f); break;
-	case Ast_OrBranchExpr:     wb_walk_ast(node->OrBranchExpr.expr, f); break;
-	case Ast_TypeAssertion:    wb_walk_ast(node->TypeAssertion.expr, f); break;
-
-	case Ast_ExprStmt:         wb_walk_ast(node->ExprStmt.expr, f); break;
-	case Ast_AssignStmt:
-		for (Ast *e : node->AssignStmt.lhs) wb_walk_ast(e, f);
-		for (Ast *e : node->AssignStmt.rhs) wb_walk_ast(e, f);
-		break;
-	case Ast_BlockStmt:
-		for (Ast *s : node->BlockStmt.stmts) wb_walk_ast(s, f);
-		break;
-	case Ast_IfStmt:
-		wb_walk_ast(node->IfStmt.init, f);
-		wb_walk_ast(node->IfStmt.cond, f);
-		wb_walk_ast(node->IfStmt.body, f);
-		wb_walk_ast(node->IfStmt.else_stmt, f);
-		break;
-	case Ast_WhenStmt:
-		wb_walk_ast(node->WhenStmt.body, f);
-		wb_walk_ast(node->WhenStmt.else_stmt, f);
-		break;
-	case Ast_ReturnStmt:
-		for (Ast *e : node->ReturnStmt.results) wb_walk_ast(e, f);
-		break;
-	case Ast_ForStmt:
-		wb_walk_ast(node->ForStmt.init, f);
-		wb_walk_ast(node->ForStmt.cond, f);
-		wb_walk_ast(node->ForStmt.post, f);
-		wb_walk_ast(node->ForStmt.body, f);
-		break;
-	case Ast_RangeStmt:
-		wb_walk_ast(node->RangeStmt.init, f);
-		wb_walk_ast(node->RangeStmt.expr, f);
-		wb_walk_ast(node->RangeStmt.body, f);
-		break;
-	case Ast_UnrollRangeStmt:
-		wb_walk_ast(node->UnrollRangeStmt.init, f);
-		wb_walk_ast(node->UnrollRangeStmt.expr, f);
-		wb_walk_ast(node->UnrollRangeStmt.body, f);
-		break;
-	case Ast_SwitchStmt:
-		wb_walk_ast(node->SwitchStmt.init, f);
-		wb_walk_ast(node->SwitchStmt.tag, f);
-		wb_walk_ast(node->SwitchStmt.body, f);
-		break;
-	case Ast_TypeSwitchStmt:
-		wb_walk_ast(node->TypeSwitchStmt.tag, f);
-		wb_walk_ast(node->TypeSwitchStmt.body, f);
-		break;
-	case Ast_CaseClause:
-		for (Ast *e : node->CaseClause.list) wb_walk_ast(e, f);
-		for (Ast *s : node->CaseClause.stmts) wb_walk_ast(s, f);
-		break;
-	case Ast_DeferStmt:        wb_walk_ast(node->DeferStmt.stmt, f); break;
-	case Ast_ValueDecl:
-		for (Ast *e : node->ValueDecl.values) wb_walk_ast(e, f);
-		break;
-	default:
-		break;
-	}
-}
 
 // The variable whose storage `expr` names, when nothing else can name it: a
 // local no pointer refers into, or a field (of a field ...) of one
@@ -885,7 +797,7 @@ gb_internal bool wb_bce_writes(Ast *lhs, Entity *root) {
 			Type *bt = base_type(t);
 			if (bt->kind == Type_Pointer || bt->kind == Type_MultiPointer || bt->kind == Type_SoaPointer ||
 			    bt->kind == Type_Slice || bt->kind == Type_DynamicArray || bt->kind == Type_Map || is_type_string(bt) ||
-			    (is_type_soa_struct(bt) && bt->Struct.soa_kind != StructSoa_Fixed)) {
+			    (is_type_soa_struct(bt) && !soa_has_inline_fields(bt))) {
 				return false;
 			}
 			lhs = lhs->IndexExpr.expr;
@@ -1143,12 +1055,13 @@ gb_internal void wb_build_range_interval_loop(wbProcedure *p, AstRangeStmt *rs, 
 		// Stop before incrementing past the upper bound (which may be the maximum value)
 		wb_local_get(p, value);
 		wb_push(p, upper);
-		wb_op(p, vt == wbValType_i64 ? wbOp_i64_eq : wbOp_i32_eq);
+		wb_int_op(p, vt, wbOp_i32_eq);
 		wb_br_if(p, break_depth);
 	}
 	wb_local_get(p, value);
-	if (vt == wbValType_i64) { wb_i64_const(p, 1); wb_op(p, wbOp_i64_add); }
-	else                     { wb_i32_const(p, 1); wb_op(p, wbOp_i32_add); wb_emit_normalize(p, val_type); }
+	wb_int_const(p, vt, 1);
+	wb_int_op(p, vt, wbOp_i32_add);
+	wb_emit_normalize(p, val_type);
 	wb_local_set(p, value);
 	wb_local_get(p, index);
 	wb_i32_const(p, 1);
@@ -1283,13 +1196,31 @@ gb_internal void wb_build_range_indexed(wbProcedure *p, AstRangeStmt *rs, Ast *n
 		if (ptr.kind == wbValue_Invalid) return;
 		base = wb_addr_from_pointer(p, ptr, pointee);
 		bt = base_type(pointee);
-	} else if (val0_ref) {
+	} else if (bt->kind == Type_SoaPointer) {
+		wbValue ptr = wb_build_expr(p, range_expr);
+		if (ptr.kind == wbValue_Invalid) return;
+		base = wb_addr_soa_variable_from_soa_ptr(p, ptr);
+		if (base.kind != wbAddr_SoaVariable) return;
+		bt = base_type(base.type);
+	} else if (val0_ref || bt->kind == Type_DynamicArray || bt->kind == Type_FixedCapacityDynamicArray || bt->kind == Type_Array || bt->kind == Type_EnumeratedArray) {
 		base = wb_addr_resolve_map_or_zero(p, wb_build_addr(p, range_expr));
+		if (!val0_ref && base.kind != wbAddr_Memory && base.kind != wbAddr_SoaVariable && base.kind != wbAddr_Invalid) {
+			wbValue v = wb_addr_load(p, base);
+			if (v.kind == wbValue_Invalid) return;
+			v = wb_value_copy(p, v);
+			base = wb_value_to_addr(p, v);
+		}
 	} else {
 		wbValue v = wb_build_expr(p, range_expr);
 		if (v.kind == wbValue_Invalid) return;
 		v = wb_value_copy(p, v);
 		base = wb_value_to_addr(p, v);
+	}
+	wbAddr soa_elem = {};
+	if (base.kind == wbAddr_SoaVariable) {
+		wb_soa_bounds_check(p, &base);
+		soa_elem = base;
+		base = wb_soa_container(soa_elem);
 	}
 	if (base.kind != wbAddr_Memory) {
 		return;
@@ -1339,6 +1270,19 @@ gb_internal void wb_build_range_indexed(wbProcedure *p, AstRangeStmt *rs, Ast *n
 		data_offset = 0;
 	}
 	count = wb_value_to_local(p, count);
+	bool live_header = soa_elem.kind != wbAddr_SoaVariable && (bt->kind == Type_DynamicArray || bt->kind == Type_FixedCapacityDynamicArray);
+	if (live_header) {
+		u32 live_count = wb_add_local(p, wbValType_i32);
+		wb_push(p, count);
+		wb_local_set(p, live_count);
+		count = wb_value_local(live_count, wbValType_i32, t_int);
+		if (bt->kind == Type_DynamicArray) {
+			u32 live_data = wb_add_local(p, wbValType_i32);
+			wb_local_get(p, data_local);
+			wb_local_set(p, live_data);
+			data_local = live_data;
+		}
+	}
 
 	u32 index = wb_add_local(p, wbValType_i32);
 	if (rs->reverse) {
@@ -1354,6 +1298,19 @@ gb_internal void wb_build_range_indexed(wbProcedure *p, AstRangeStmt *rs, Ast *n
 
 	u32 break_depth = wb_open_block(p);
 	u32 loop_depth  = wb_open_loop(p);
+
+	if (live_header) {
+		if (bt->kind == Type_DynamicArray) {
+			wbValue s = wb_value_memory(base.index, base.offset, bt);
+			wb_push(p, wb_emit_slice_len(p, s));
+			wb_local_set(p, count.index);
+			wb_push(p, wb_emit_slice_data(p, s));
+			wb_local_set(p, data_local);
+		} else {
+			wb_push(p, wb_emit_load(p, base.index, base.offset + cast(i32)type_offset_of(bt, 1, nullptr), t_int));
+			wb_local_set(p, count.index);
+		}
+	}
 
 	// Loop condition
 	wb_local_get(p, index);
@@ -1386,9 +1343,7 @@ gb_internal void wb_build_range_indexed(wbProcedure *p, AstRangeStmt *rs, Ast *n
 			wbValue len = wb_pop_to_local(p, wbValType_i32, t_int);
 			wb_emit_store(p, arg.index, arg.offset + cast(i32)build_context.int_size, len, t_int);
 		}
-		auto decode_args = array_make<wbValue>(temporary_allocator(), 1);
-		decode_args[0] = wb_value_memory(arg.index, arg.offset, t_string);
-		wbValue tuple = wb_emit_call(p, decode->type, decode, wb_value_invalid(), decode_args);
+		wbValue tuple = wb_emit_call(p, decode->type, decode, wb_value_invalid(), wb_args({wb_value_memory(arg.index, arg.offset, t_string)}));
 		wbValue r = wb_tuple_field(p, tuple, 0);
 		wbValue w = wb_tuple_field(p, tuple, 1);
 		if (rs->reverse) {
@@ -1409,7 +1364,12 @@ gb_internal void wb_build_range_indexed(wbProcedure *p, AstRangeStmt *rs, Ast *n
 			wb_local_set(p, index);
 		}
 	} else {
-		wbAddr elem = wb_emit_elem_addr(p, data_local, data_offset, wb_value_local(index, wbValType_i32, t_int), elem_type);
+		wbAddr elem = {};
+		if (soa_elem.kind == wbAddr_SoaVariable) {
+			elem = wb_soa_elem_index_addr(p, soa_elem, wb_value_local(index, wbValType_i32, t_int), nullptr);
+		} else {
+			elem = wb_emit_elem_addr(p, data_local, data_offset, wb_value_local(index, wbValType_i32, t_int), elem_type);
+		}
 		if (val0 != nullptr && !is_blank_ident(val0)) {
 			if (val0_ref) {
 				wb_bind_range_ref(p, val0, elem);
@@ -1468,15 +1428,13 @@ gb_internal void wb_build_range_enum(wbProcedure *p, AstRangeStmt *rs, Ast *node
 
 	// The values in the data segment (in declaration order)
 	i64 elem_size = type_size_of(elem);
-	u8 *bytes = gb_alloc_array(temporary_allocator(), u8, count*elem_size);
+	u8 *bytes = wb_scratch(count*elem_size);
 	for_array(i, bt->Enum.fields) {
 		Entity *f = bt->Enum.fields[i];
 		GB_ASSERT(f->kind == Entity_Constant);
-		i64 v = exact_value_to_i64(f->Constant.value);
-		gb_memmove(bytes + i*elem_size, &v, elem_size);
+		wb_write_le(bytes + i*elem_size, cast(u64)exact_value_to_i64(f->Constant.value), elem_size);
 	}
-	u32 table = wb_data_alloc(p->module, count*elem_size, elem_size);
-	wb_data_write(p->module, table, bytes, count*elem_size);
+	u32 table = wb_data_add(p->module, bytes, count*elem_size, elem_size);
 
 	u32 index = wb_add_local(p, wbValType_i32);
 	if (rs->reverse) {
@@ -1615,7 +1573,7 @@ gb_internal void wb_build_range_bit_set(wbProcedure *p, AstRangeStmt *rs, Ast *n
 		wb_local_get(p, hi);
 		wb_op(p, wbOp_i64_or);
 	}
-	wb_op(p, vt == wbValType_i64 ? wbOp_i64_eqz : wbOp_i32_eqz);
+	wb_int_op(p, vt, wbOp_i32_eqz);
 	wb_br_if(p, break_depth);
 
 	// index of the bit to visit, and its removal from the remaining set
@@ -1730,6 +1688,8 @@ gb_internal void wb_build_range_stmt(wbProcedure *p, AstRangeStmt *rs, Ast *node
 		Type *bt = base_type(tv.type);
 		if (bt->kind == Type_Pointer) {
 			bt = base_type(type_deref(bt));
+		} else if (bt->kind == Type_SoaPointer) {
+			bt = base_type(base_type(bt->SoaPointer.elem)->Struct.soa_elem);
 		}
 		switch (bt->kind) {
 		case Type_Array:
@@ -2159,7 +2119,8 @@ gb_internal void wb_build_type_switch_stmt(wbProcedure *p, AstTypeSwitchStmt *ss
 			Type *case_type = type_of_expr(type_expr);
 			wbValue on_val = {};
 			if (switch_kind == TypeSwitch_Union) {
-				on_val = wb_const_union_tag(parent_base_type, case_type);
+				Type *shim = type_info_variant_shim_type(base_type(parent_base_type), case_type);
+				on_val = wb_const_union_tag(parent_base_type, shim ? shim : case_type);
 			} else if (is_type_untyped_nil(case_type)) {
 				on_val = wb_value_const_int(t_typeid, 0);
 			} else {
@@ -2193,6 +2154,12 @@ gb_internal void wb_build_type_switch_stmt(wbProcedure *p, AstTypeSwitchStmt *ss
 			wbAddr data = {};
 			if (switch_kind == TypeSwitch_Union) {
 				data = parent_addr;
+				Type *case_type = type_of_expr(cc->list[0]);
+				Type *shim = type_info_variant_shim_type(base_type(parent_base_type), case_type);
+				if (shim != nullptr) {
+					wbValue stored = wb_emit_load(p, parent_addr.index, parent_addr.offset, shim);
+					data = wb_addr_from_pointer(p, stored, case_type);
+				}
 			} else {
 				wbValue any_data = wb_addr_load(p, wb_addr_field(parent_addr, 0));
 				data = wb_addr_from_pointer(p, any_data, type_of_expr(cc->list[0]));
@@ -2381,71 +2348,16 @@ gb_internal void wb_mark_root(wbProcedure *p, Ast *expr, bool addressed) {
 	}
 }
 
-gb_internal void wb_mark_addressed_root(wbProcedure *p, Ast *expr) {
-	wb_mark_root(p, expr, true);
-}
-
 // Marks every variable mentioned in `expr` as aliased: used where a value is
 // converted to `any` (which refers to the value's storage) or handed to a
 // builtin, and the exact operand is not worth tracking
 gb_internal void wb_mark_aliased_deep(wbProcedure *p, Ast *expr) {
-	if (expr == nullptr) {
-		return;
-	}
-	switch (expr->kind) {
-	case Ast_Ident:            wb_mark_aliased_entity(p, entity_of_node(expr), false); break;
-	case Ast_ParenExpr:        wb_mark_aliased_deep(p, expr->ParenExpr.expr); break;
-	case Ast_UnaryExpr:        wb_mark_aliased_deep(p, expr->UnaryExpr.expr); break;
-	case Ast_BinaryExpr:
-		wb_mark_aliased_deep(p, expr->BinaryExpr.left);
-		wb_mark_aliased_deep(p, expr->BinaryExpr.right);
-		break;
-	case Ast_SelectorExpr:     wb_mark_aliased_deep(p, expr->SelectorExpr.expr); break;
-	case Ast_SelectorCallExpr: wb_mark_aliased_deep(p, expr->SelectorCallExpr.call); break;
-	case Ast_IndexExpr:
-		wb_mark_aliased_deep(p, expr->IndexExpr.expr);
-		wb_mark_aliased_deep(p, expr->IndexExpr.index);
-		break;
-	case Ast_MatrixIndexExpr:
-		wb_mark_aliased_deep(p, expr->MatrixIndexExpr.expr);
-		wb_mark_aliased_deep(p, expr->MatrixIndexExpr.row_index);
-		wb_mark_aliased_deep(p, expr->MatrixIndexExpr.column_index);
-		break;
-	case Ast_SliceExpr:
-		wb_mark_aliased_deep(p, expr->SliceExpr.expr);
-		wb_mark_aliased_deep(p, expr->SliceExpr.low);
-		wb_mark_aliased_deep(p, expr->SliceExpr.high);
-		break;
-	case Ast_DerefExpr:        wb_mark_aliased_deep(p, expr->DerefExpr.expr); break;
-	case Ast_CallExpr:
-		wb_mark_aliased_deep(p, expr->CallExpr.proc);
-		for (Ast *arg : expr->CallExpr.args) wb_mark_aliased_deep(p, arg);
-		break;
-	case Ast_FieldValue:       wb_mark_aliased_deep(p, expr->FieldValue.value); break;
-	case Ast_CompoundLit:
-		for (Ast *elem : expr->CompoundLit.elems) wb_mark_aliased_deep(p, elem);
-		break;
-	case Ast_TypeCast:         wb_mark_aliased_deep(p, expr->TypeCast.expr); break;
-	case Ast_AutoCast:         wb_mark_aliased_deep(p, expr->AutoCast.expr); break;
-	case Ast_TernaryIfExpr:
-		wb_mark_aliased_deep(p, expr->TernaryIfExpr.cond);
-		wb_mark_aliased_deep(p, expr->TernaryIfExpr.x);
-		wb_mark_aliased_deep(p, expr->TernaryIfExpr.y);
-		break;
-	case Ast_TernaryWhenExpr:
-		wb_mark_aliased_deep(p, expr->TernaryWhenExpr.x);
-		wb_mark_aliased_deep(p, expr->TernaryWhenExpr.y);
-		break;
-	case Ast_OrElseExpr:
-		wb_mark_aliased_deep(p, expr->OrElseExpr.x);
-		wb_mark_aliased_deep(p, expr->OrElseExpr.y);
-		break;
-	case Ast_OrReturnExpr:     wb_mark_aliased_deep(p, expr->OrReturnExpr.expr); break;
-	case Ast_OrBranchExpr:     wb_mark_aliased_deep(p, expr->OrBranchExpr.expr); break;
-	case Ast_TypeAssertion:    wb_mark_aliased_deep(p, expr->TypeAssertion.expr); break;
-	default:
-		break;
-	}
+	wb_walk_ast(expr, [&](Ast *n) -> bool {
+		if (n->kind == Ast_Ident) {
+			wb_mark_aliased_entity(p, entity_of_node(n), false);
+		}
+		return true;
+	});
 }
 
 // Whether storing into a value of type `t` may convert something to `any`
@@ -2534,59 +2446,35 @@ gb_internal bool wb_builtin_reads_values(BuiltinProcId id) {
 }
 
 gb_internal void wb_prescan_addressed(wbProcedure *p, Ast *node) {
-	if (node == nullptr) {
-		return;
-	}
-	switch (node->kind) {
-	case Ast_ParenExpr:    wb_prescan_addressed(p, node->ParenExpr.expr); break;
-	case Ast_UnaryExpr:
-		if (node->UnaryExpr.op.kind == Token_And) {
-			wb_mark_addressed_root(p, node->UnaryExpr.expr);
+	wb_walk_ast(node, [&](Ast *n) -> bool {
+		switch (n->kind) {
+		case Ast_UnaryExpr:
+			if (n->UnaryExpr.op.kind == Token_And) {
+				wb_mark_root(p, n->UnaryExpr.expr, true);
+			}
+			break;
+		case Ast_IndexExpr: {
+			Type *t = type_of_expr(n->IndexExpr.expr);
+			if (t != nullptr && is_type_map(type_deref(t)) && is_type_any(base_type(type_deref(t))->Map.key)) {
+				wb_mark_aliased_deep(p, n->IndexExpr.index);
+			}
+			break;
 		}
-		wb_prescan_addressed(p, node->UnaryExpr.expr);
-		break;
-	case Ast_BinaryExpr:
-		wb_prescan_addressed(p, node->BinaryExpr.left);
-		wb_prescan_addressed(p, node->BinaryExpr.right);
-		break;
-	case Ast_SelectorExpr: wb_prescan_addressed(p, node->SelectorExpr.expr); break;
-	case Ast_IndexExpr: {
-		wb_prescan_addressed(p, node->IndexExpr.expr);
-		wb_prescan_addressed(p, node->IndexExpr.index);
-		Type *t = type_of_expr(node->IndexExpr.expr);
-		if (t != nullptr && is_type_map(type_deref(t)) && is_type_any(base_type(type_deref(t))->Map.key)) {
-			wb_mark_aliased_deep(p, node->IndexExpr.index);
+		case Ast_SliceExpr: {
+			// slicing anything but a slice/string/pointer refers into the operand
+			// itself (arrays always live in memory, so this is only aliasing)
+			Type *t = type_of_expr(n->SliceExpr.expr);
+			if (t == nullptr || !(is_type_slice(t) || is_type_dynamic_array(t) || is_type_string(t) ||
+			                      is_type_pointer(t) || is_type_multi_pointer(t))) {
+				wb_mark_root(p, n->SliceExpr.expr, false);
+			}
+			break;
 		}
-		break;
-	}
-	case Ast_SliceExpr: {
-		// slicing anything but a slice/string/pointer refers into the operand
-		// itself (arrays always live in memory, so this is only aliasing)
-		Type *t = type_of_expr(node->SliceExpr.expr);
-		if (t == nullptr || !(is_type_slice(t) || is_type_dynamic_array(t) || is_type_string(t) ||
-		                      is_type_pointer(t) || is_type_multi_pointer(t))) {
-			wb_mark_root(p, node->SliceExpr.expr, false);
-		}
-		wb_prescan_addressed(p, node->SliceExpr.expr);
-		wb_prescan_addressed(p, node->SliceExpr.low);
-		wb_prescan_addressed(p, node->SliceExpr.high);
-		break;
-	}
-	case Ast_MatrixIndexExpr:
-		wb_prescan_addressed(p, node->MatrixIndexExpr.expr);
-		wb_prescan_addressed(p, node->MatrixIndexExpr.row_index);
-		wb_prescan_addressed(p, node->MatrixIndexExpr.column_index);
-		break;
-	case Ast_DerefExpr:    wb_prescan_addressed(p, node->DerefExpr.expr); break;
-	case Ast_SelectorCallExpr: wb_prescan_addressed(p, node->SelectorCallExpr.call); break;
-	case Ast_CallExpr: {
-		wb_prescan_addressed(p, node->CallExpr.proc);
-		for (Ast *arg : node->CallExpr.args) wb_prescan_addressed(p, arg);
-		// Builtins may refer into their operands (`raw_data`, `soa_unzip`,
-		// `append` to a []any, ...); so does a conversion of an argument to `any`
-		{
-			TypeAndValue ptv = type_and_value_of_expr(node->CallExpr.proc);
-			Entity *pe = entity_of_node(node->CallExpr.proc);
+		case Ast_CallExpr: {
+			// Builtins may refer into their operands (`raw_data`, `soa_unzip`,
+			// `append` to a []any, ...); so does a conversion of an argument to `any`
+			TypeAndValue ptv = type_and_value_of_expr(n->CallExpr.proc);
+			Entity *pe = entity_of_node(n->CallExpr.proc);
 			bool aliases = false;
 			if (pe != nullptr && pe->kind == Entity_Builtin) {
 				aliases = !wb_builtin_reads_values(cast(BuiltinProcId)pe->Builtin.id);
@@ -2596,143 +2484,70 @@ gb_internal void wb_prescan_addressed(wbProcedure *p, Ast *node) {
 				aliases = wb_call_takes_any(ptv.type);
 			}
 			if (aliases) {
-				for (Ast *arg : node->CallExpr.args) wb_mark_aliased_deep(p, arg);
+				for (Ast *arg : n->CallExpr.args) wb_mark_aliased_deep(p, arg);
 			}
-		}
-		// `@(deferred_in_by_ptr)` procedures receive the addresses of the arguments
-		Entity *e = entity_of_node(node->CallExpr.proc);
-		if (e != nullptr && e->kind == Entity_Procedure && entity_has_deferred_procedure(e)) {
-			DeferredProcedureKind kind = e->Procedure.deferred_procedure.kind;
-			if (kind == DeferredProcedure_in_by_ptr || kind == DeferredProcedure_in_out_by_ptr) {
-				for (Ast *arg : node->CallExpr.args) wb_mark_addressed_root(p, arg);
+			// `@(deferred_in_by_ptr)` procedures receive the addresses of the arguments
+			if (pe != nullptr && pe->kind == Entity_Procedure && entity_has_deferred_procedure(pe)) {
+				DeferredProcedureKind kind = pe->Procedure.deferred_procedure.kind;
+				if (kind == DeferredProcedure_in_by_ptr || kind == DeferredProcedure_in_out_by_ptr) {
+					for (Ast *arg : n->CallExpr.args) wb_mark_root(p, arg, true);
+				}
 			}
+			break;
 		}
-		break;
-	}
-	case Ast_FieldValue:   wb_prescan_addressed(p, node->FieldValue.value); break;
-	case Ast_CompoundLit: {
-		bool any_slot = wb_type_has_any_slot(type_of_expr(node));
-		for (Ast *elem : node->CompoundLit.elems) {
-			wb_prescan_addressed(p, elem);
-			if (any_slot) wb_mark_aliased_deep(p, elem);
-		}
-		break;
-	}
-	case Ast_TypeCast:
-		if (is_type_any(node->tav.type)) {
-			wb_mark_aliased_deep(p, node->TypeCast.expr);
-		}
-		wb_prescan_addressed(p, node->TypeCast.expr);
-		break;
-	case Ast_AutoCast:
-		if (is_type_any(node->tav.type)) {
-			wb_mark_aliased_deep(p, node->AutoCast.expr);
-		}
-		wb_prescan_addressed(p, node->AutoCast.expr);
-		break;
-	case Ast_TernaryIfExpr:
-		wb_prescan_addressed(p, node->TernaryIfExpr.cond);
-		wb_prescan_addressed(p, node->TernaryIfExpr.x);
-		wb_prescan_addressed(p, node->TernaryIfExpr.y);
-		break;
-	case Ast_TernaryWhenExpr:
-		wb_prescan_addressed(p, node->TernaryWhenExpr.x);
-		wb_prescan_addressed(p, node->TernaryWhenExpr.y);
-		break;
-	case Ast_OrElseExpr:
-		wb_prescan_addressed(p, node->OrElseExpr.x);
-		wb_prescan_addressed(p, node->OrElseExpr.y);
-		break;
-	case Ast_OrReturnExpr: wb_prescan_addressed(p, node->OrReturnExpr.expr); break;
-	case Ast_OrBranchExpr: wb_prescan_addressed(p, node->OrBranchExpr.expr); break;
-	case Ast_TypeAssertion: wb_prescan_addressed(p, node->TypeAssertion.expr); break;
-
-	case Ast_ExprStmt:     wb_prescan_addressed(p, node->ExprStmt.expr); break;
-	case Ast_AssignStmt: {
-		bool any_lhs = false;
-		for (Ast *e : node->AssignStmt.lhs) {
-			wb_prescan_addressed(p, e);
-			any_lhs = any_lhs || wb_type_has_any_slot(type_of_expr(e));
-		}
-		for (Ast *e : node->AssignStmt.rhs) {
-			wb_prescan_addressed(p, e);
-			if (any_lhs) wb_mark_aliased_deep(p, e);
-		}
-		break;
-	}
-	case Ast_BlockStmt:
-		for (Ast *s : node->BlockStmt.stmts) wb_prescan_addressed(p, s);
-		break;
-	case Ast_IfStmt:
-		wb_prescan_addressed(p, node->IfStmt.init);
-		wb_prescan_addressed(p, node->IfStmt.cond);
-		wb_prescan_addressed(p, node->IfStmt.body);
-		wb_prescan_addressed(p, node->IfStmt.else_stmt);
-		break;
-	case Ast_WhenStmt:
-		wb_prescan_addressed(p, node->WhenStmt.body);
-		wb_prescan_addressed(p, node->WhenStmt.else_stmt);
-		break;
-	case Ast_ReturnStmt: {
-		bool any_result = p->type != nullptr && wb_type_has_any_slot(base_type(p->type)->Proc.results);
-		for (Ast *e : node->ReturnStmt.results) {
-			wb_prescan_addressed(p, e);
-			if (any_result) wb_mark_aliased_deep(p, e);
-		}
-		break;
-	}
-	case Ast_ForStmt:
-		wb_prescan_addressed(p, node->ForStmt.init);
-		wb_prescan_addressed(p, node->ForStmt.cond);
-		wb_prescan_addressed(p, node->ForStmt.post);
-		wb_prescan_addressed(p, node->ForStmt.body);
-		break;
-	case Ast_RangeStmt:
-		wb_prescan_addressed(p, node->RangeStmt.init);
-		wb_prescan_addressed(p, node->RangeStmt.expr);
-		wb_prescan_addressed(p, node->RangeStmt.body);
-		// `for &v in x` points into x
-		for (Ast *val : node->RangeStmt.vals) {
-			if (val != nullptr && val->kind == Ast_UnaryExpr && val->UnaryExpr.op.kind == Token_And) {
-				wb_mark_root(p, node->RangeStmt.expr, false);
-				break;
+		case Ast_CompoundLit:
+			if (wb_type_has_any_slot(type_of_expr(n))) {
+				for (Ast *elem : n->CompoundLit.elems) wb_mark_aliased_deep(p, elem);
 			}
+			break;
+		case Ast_TypeCast:
+			if (is_type_any(n->tav.type)) {
+				wb_mark_aliased_deep(p, n->TypeCast.expr);
+			}
+			break;
+		case Ast_AutoCast:
+			if (is_type_any(n->tav.type)) {
+				wb_mark_aliased_deep(p, n->AutoCast.expr);
+			}
+			break;
+		case Ast_AssignStmt: {
+			bool any_lhs = false;
+			for (Ast *e : n->AssignStmt.lhs) {
+				any_lhs = any_lhs || wb_type_has_any_slot(type_of_expr(e));
+			}
+			if (any_lhs) {
+				for (Ast *e : n->AssignStmt.rhs) wb_mark_aliased_deep(p, e);
+			}
+			break;
 		}
-		break;
-	case Ast_UnrollRangeStmt:
-		wb_prescan_addressed(p, node->UnrollRangeStmt.init);
-		wb_prescan_addressed(p, node->UnrollRangeStmt.expr);
-		wb_prescan_addressed(p, node->UnrollRangeStmt.body);
-		break;
-	case Ast_SwitchStmt:
-		wb_prescan_addressed(p, node->SwitchStmt.init);
-		wb_prescan_addressed(p, node->SwitchStmt.tag);
-		wb_prescan_addressed(p, node->SwitchStmt.body);
-		break;
-	case Ast_TypeSwitchStmt:
-		wb_prescan_addressed(p, node->TypeSwitchStmt.tag);
-		wb_prescan_addressed(p, node->TypeSwitchStmt.body);
-		break;
-	case Ast_CaseClause:
-		for (Ast *e : node->CaseClause.list) wb_prescan_addressed(p, e);
-		for (Ast *s : node->CaseClause.stmts) wb_prescan_addressed(p, s);
-		break;
-	case Ast_DeferStmt:    wb_prescan_addressed(p, node->DeferStmt.stmt); break;
-	case Ast_ValueDecl: {
-		bool any_name = false;
-		for (Ast *name : node->ValueDecl.names) {
-			Entity *e = entity_of_node(name);
-			any_name = any_name || (e != nullptr && wb_type_has_any_slot(e->type));
+		case Ast_ReturnStmt:
+			if (p->type != nullptr && wb_type_has_any_slot(base_type(p->type)->Proc.results)) {
+				for (Ast *e : n->ReturnStmt.results) wb_mark_aliased_deep(p, e);
+			}
+			break;
+		case Ast_RangeStmt:
+			// `for &v in x` points into x
+			for (Ast *val : n->RangeStmt.vals) {
+				if (val != nullptr && val->kind == Ast_UnaryExpr && val->UnaryExpr.op.kind == Token_And) {
+					wb_mark_root(p, n->RangeStmt.expr, false);
+					break;
+				}
+			}
+			break;
+		case Ast_ValueDecl: {
+			bool any_name = false;
+			for (Ast *name : n->ValueDecl.names) {
+				Entity *e = entity_of_node(name);
+				any_name = any_name || (e != nullptr && wb_type_has_any_slot(e->type));
+			}
+			if (any_name) {
+				for (Ast *e : n->ValueDecl.values) wb_mark_aliased_deep(p, e);
+			}
+			break;
 		}
-		for (Ast *e : node->ValueDecl.values) {
-			wb_prescan_addressed(p, e);
-			if (any_name) wb_mark_aliased_deep(p, e);
+		default:
+			break;
 		}
-		break;
-	}
-	default:
-		// Procedure literals are separate procedures; other node kinds cannot
-		// take addresses (or are unsupported and reported during lowering)
-		break;
-	}
+		return true;
+	});
 }

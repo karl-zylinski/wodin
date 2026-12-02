@@ -1,10 +1,17 @@
+core/archive/example
+core/archive/sevenz/example
+core/archive/tar/example
+core/archive/zip/example
 core/c/libc
 core/c/libc/tests
 core/compress/gzip
 core/crypto/_edwards25519/tools
 core/crypto/_weierstrass/tools
+core/crypto/tls
+core/crypto/tls/example
 core/dynlib/example
 core/encoding/entity/example
+core/encoding/xml/example
 core/flags
 core/flags/example
 core/nbio
@@ -18,6 +25,7 @@ core/prof/spall
 core/rexcode/ir/spirv/tablegen
 core/rexcode/ir/spirv/tests
 core/rexcode/ir/wasm
+core/rexcode/ir/wasm/tests
 core/rexcode/isa/arm32
 core/rexcode/isa/arm32/tablegen
 core/rexcode/isa/arm32/tablegen/generated
@@ -82,6 +90,8 @@ core/sys/linux/uring
 core/testing
 core/unicode/tools
 core/unicode/tools/ucd
+vendor/ENet
+vendor/OpenGL
 vendor/curl
 vendor/darwin/Foundation
 vendor/darwin/Metal
@@ -92,7 +102,6 @@ vendor/directx/d3d12
 vendor/directx/d3d_compiler
 vendor/directx/dxc
 vendor/directx/dxgi
-vendor/ENet
 vendor/ggpo
 vendor/kb_text_shape
 vendor/libc
@@ -101,7 +110,6 @@ vendor/lua/5.2
 vendor/lua/5.3
 vendor/lua/5.4
 vendor/miniaudio
-vendor/OpenGL
 vendor/wgpu/glfwglue
 vendor/wgpu/sdl2glue
 vendor/wgpu/sdl3glue

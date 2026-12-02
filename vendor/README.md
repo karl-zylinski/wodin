@@ -24,7 +24,7 @@ Presently, the `vendor:` collection comprises the following packages. Each name 
 | [fontstash](https://pkg.odin-lang.org/vendor/fontstash/) | Font texture atlas builder | Port | zlib | https://github.com/memononen/fontstash |
 | [ggpo](https://pkg.odin-lang.org/vendor/ggpo/) | Rollback networking for peer-to-peer games | 7ddadef (no releases) | MIT | https://github.com/pond3r/ggpo |
 | [glfw](https://pkg.odin-lang.org/vendor/glfw/) | Windows, input, and OpenGL and Vulkan contexts | 3.5.1 | zlib | https://github.com/glfw/glfw |
-| [kb_text_shape](https://pkg.odin-lang.org/vendor/kb_text_shape/) | Unicode text segmentation and OpenType shaping | 2.28g | zlib | https://github.com/JimmyLefevre/kb |
+| [kb_text_shape](https://pkg.odin-lang.org/vendor/kb_text_shape/) | Unicode text segmentation and OpenType shaping | 2.31 | zlib | https://github.com/JimmyLefevre/kb |
 | [libc](https://pkg.odin-lang.org/vendor/libc/) | C standard library |  | [Odin's](../LICENSE), platform bindings only | https://en.cppreference.com/w/c/header |
 | [libc-shim](https://pkg.odin-lang.org/vendor/libc-shim/) | Minimal libc for building C libraries to WASM |  | [Odin's](../LICENSE), platform bindings only |  |
 | [lua/5.1](https://pkg.odin-lang.org/vendor/lua/5.1/) | Lua 5.1 scripting language | 5.1.5 | MIT | https://www.lua.org |
@@ -44,9 +44,9 @@ Presently, the `vendor:` collection comprises the following packages. Each name 
 | [sdl2/mixer](https://pkg.odin-lang.org/vendor/sdl2/mixer/) | SDL2 audio mixing and music | 2.8.2 | zlib[^sdl2-mixer] | https://github.com/libsdl-org/SDL_mixer |
 | [sdl2/net](https://pkg.odin-lang.org/vendor/sdl2/net/) | SDL2 networking | 2.4.0 | zlib | https://github.com/libsdl-org/SDL_net |
 | [sdl2/ttf](https://pkg.odin-lang.org/vendor/sdl2/ttf/) | SDL2 TrueType font rendering | 2.24.0 | zlib[^sdl2-ttf] | https://github.com/libsdl-org/SDL_ttf |
-| [sdl3](https://pkg.odin-lang.org/vendor/sdl3/) | Windows, input, audio and graphics | 3.4.18 | zlib | https://github.com/libsdl-org/SDL |
-| [sdl3/image](https://pkg.odin-lang.org/vendor/sdl3/image/) | SDL3 image loading | 3.4.8 | zlib[^sdl3-image] | https://github.com/libsdl-org/SDL_image |
-| [sdl3/mixer](https://pkg.odin-lang.org/vendor/sdl3/mixer/) | SDL3 audio mixing and music | 3.2.4 | zlib[^sdl3-mixer] | https://github.com/libsdl-org/SDL_mixer |
+| [sdl3](https://pkg.odin-lang.org/vendor/sdl3/) | Windows, input, audio and graphics | 3.4.22 | zlib | https://github.com/libsdl-org/SDL |
+| [sdl3/image](https://pkg.odin-lang.org/vendor/sdl3/image/) | SDL3 image loading | 3.4.10 | zlib[^sdl3-image] | https://github.com/libsdl-org/SDL_image |
+| [sdl3/mixer](https://pkg.odin-lang.org/vendor/sdl3/mixer/) | SDL3 audio mixing and music | 3.2.6 | zlib[^sdl3-mixer] | https://github.com/libsdl-org/SDL_mixer |
 | [sdl3/net](https://pkg.odin-lang.org/vendor/sdl3/net/) | SDL3 networking | 3.2.0 | zlib | https://github.com/libsdl-org/SDL_net |
 | [sdl3/ttf](https://pkg.odin-lang.org/vendor/sdl3/ttf/) | SDL3 TrueType font rendering | 3.2.2 | zlib[^sdl3-ttf] | https://github.com/libsdl-org/SDL_ttf |
 | [stb/easy_font](https://pkg.odin-lang.org/vendor/stb/easy_font/) | Quick bitmap font for debug text | Port | Public domain or MIT | https://github.com/nothings/stb |
@@ -60,7 +60,7 @@ Presently, the `vendor:` collection comprises the following packages. Each name 
 | [wgpu](https://pkg.odin-lang.org/vendor/wgpu/) | WebGPU graphics API | 29.0.1.1 | Apache-2.0 or MIT | https://github.com/gfx-rs/wgpu-native |
 | windows: [GameInput](https://pkg.odin-lang.org/vendor/windows/GameInput/), [XAudio2](https://pkg.odin-lang.org/vendor/windows/XAudio2/), [wasapi](https://pkg.odin-lang.org/vendor/windows/wasapi/) | Windows audio (WASAPI, XAudio2) and game input | Windows SDK 10.0.26100.0 | [Odin's](../LICENSE), platform bindings only | https://learn.microsoft.com/en-us/windows/win32/ |
 | [x11/xlib](https://pkg.odin-lang.org/vendor/x11/xlib/) | X11 window system client library |  | [Odin's](../LICENSE), platform bindings only | https://www.x.org/releases/current/doc/ |
-| [zlib](https://pkg.odin-lang.org/vendor/zlib/) | Deflate compression | 1.3.2 | zlib | https://github.com/madler/zlib |
+| [zlib](https://pkg.odin-lang.org/vendor/zlib/) | Deflate compression | 1.4 | zlib | https://github.com/madler/zlib |
 
 [^licenses]: This column is indicative only. Always consult the license files present in the package, and at its upstream.
 [^sdl2-image]: `SDL2_image.dll` loads `libavif-16.dll`, `libtiff-5.dll`, `libwebp-7.dll` and `libwebpdemux-2.dll` from the same directory, for AVIF, TIFF and WebP. Their licenses are the `LICENSE.*.txt` files there.

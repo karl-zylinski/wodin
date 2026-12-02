@@ -2675,47 +2675,21 @@ gb_internal void wb_opt_peephole(wbOpt *o) {
 			// inside instead, at each branch to it and at its end
 			if (v.kind == wbInstr_End && o->blocks[o->block_of[j]].arity == 1) {
 				i32 b = o->block_of[j];
+				Array<i32> exits = array_make<i32>(temporary_allocator(), 0, 8);
+				if (!wb_opt_block_exits(o, b, &exits)) continue;
 				wbOptBlock const &blk = o->blocks[b];
-				i32 start = blk.start, then_b = -1, then_start = -1;
-				if (blk.is_loop || !wb_opt_live(o, start)) continue;
-				if (o->in[start].kind == wbInstr_Else) {
-					then_b = blk.then_of;
-					then_start = o->blocks[then_b].start;
-					if (!wb_opt_live(o, then_start)) continue;
-				}
-				i32 first = then_start >= 0 ? then_start : start;
-				bool ok = true;
-				for (i32 i = first+1; i < j && ok; i++) {
-					if (o->deleted[i]) continue;
-					if (o->in[i].kind == wbInstr_BrIf) {
-						i32 t = wb_opt_br_target(o, i);
-						if (t == b || t == then_b) ok = false;
-					} else if (o->in[i].kind == wbInstr_Br) {
-						i32 t = wb_opt_br_target(o, i);
-						if ((t == b || t == then_b) && !wb_opt_live(o, i)) ok = false;
-					}
-				}
-				if (!ok) continue;
+				i32 first = o->in[blk.start].kind == wbInstr_Else ? o->blocks[blk.then_of].start : blk.start;
 				wbInstr drop = wb_opt_scratch_begin(o, wbInstr_Other, wbOp_drop, 1, 0);
 				wb_opt_scratch_end(o, &drop);
-				for (i32 i = first+1; i < j; i++) {
-					if (o->deleted[i] || o->in[i].kind != wbInstr_Br) continue;
-					i32 t = wb_opt_br_target(o, i);
-					if (t != b && t != then_b) continue;
-					wb_opt_replace(o, i, drop);
-					wb_opt_replace(o, i, wb_opt_copy_instr(o, i));
+				for (i32 e : exits) {
+					wb_opt_replace(o, e, drop);
+					wb_opt_replace(o, e, wb_opt_copy_instr(o, e));
 				}
 				wbInstr open = wb_opt_scratch_begin(o, o->in[first].kind, cast(wbOp)o->in[first].op, o->in[first].pops, 0);
 				open.imm = 0x40;
 				wb_byte(&o->scratch, 0x40);
 				wb_opt_scratch_end(o, &open);
 				wb_opt_replace(o, first, open);
-				if (then_start >= 0) {
-					wb_opt_replace(o, start, drop);
-					wb_opt_replace(o, start, wb_opt_copy_instr(o, start));
-				}
-				wb_opt_replace(o, j, drop);
-				wb_opt_replace(o, j, wb_opt_copy_instr(o, j));
 				o->deleted[k] = true;
 				o->changed = true;
 				continue;

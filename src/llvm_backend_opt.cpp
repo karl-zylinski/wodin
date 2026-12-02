@@ -687,7 +687,7 @@ gb_internal bool lb_aggregate_field_value(lbFastIselLowering *s, LLVMValueRef v,
 		s->phis[index].ok = ok;
 		*field_ = phi;
 		return ok;
-	} else if (LLVMIsALoadInst(v) && !LLVMGetVolatile(v) && LLVMGetOrdering(v) == LLVMAtomicOrderingNotAtomic) {
+	} else if (lb_is_plain_load(s->m, v)) {
 		// NOTE(bill): Read the field where the aggregate was read, as the memory may change before the store
 		LLVMTypeRef type       = LLVMTypeOf(v);
 		LLVMTypeRef field_type = nullptr;
@@ -831,6 +831,7 @@ gb_internal void lb_redirect_unselectable_call(lbFastIselLowering *s, LLVMValueR
 	wrapper = LLVMAddFunction(m->mod, wrapper_name, fn_type);
 	LLVMSetLinkage(wrapper, LLVMInternalLinkage);
 	LLVMSetFunctionCallConv(wrapper, cc);
+	lb_add_tune_cpu_to_proc(m, wrapper);
 	lb_add_attribute_to_proc(m, wrapper, "nounwind");
 
 	LLVMValueRef params[3] = {};
@@ -849,8 +850,11 @@ gb_internal bool lb_is_aggregate_type(LLVMTypeRef type) {
 	return kind == LLVMStructTypeKind || kind == LLVMArrayTypeKind;
 }
 
-gb_internal bool lb_is_plain_access(LLVMValueRef inst) {
-	return !LLVMGetVolatile(inst) && LLVMGetOrdering(inst) == LLVMAtomicOrderingNotAtomic;
+// NOTE(bill): A volatile, atomic, or non-temporal access must stay the one access it was built as.
+// Only a plain load or store may be split, and only a plain load may be read again through its address.
+gb_internal bool lb_is_plain_access(lbModule *m, LLVMValueRef inst) {
+	return !LLVMGetVolatile(inst) && LLVMGetOrdering(inst) == LLVMAtomicOrderingNotAtomic &&
+	       LLVMGetMetadata(inst, lb_metadata_kind(m, str_lit("nontemporal"))) == nullptr;
 }
 
 gb_internal void lb_lower_large_loaded_store(lbFastIselLowering *s, LLVMValueRef store) {
@@ -858,7 +862,7 @@ gb_internal void lb_lower_large_loaded_store(lbFastIselLowering *s, LLVMValueRef
 	LLVMValueRef load = LLVMGetOperand(store, 0);
 	LLVMValueRef ptr  = LLVMGetOperand(store, 1);
 	LLVMUseRef   use  = LLVMGetFirstUse(load);
-	if (!lb_is_plain_access(load) || LLVMGetNextUse(use) != nullptr) {
+	if (!lb_is_plain_load(m, load) || LLVMGetNextUse(use) != nullptr) {
 		return;
 	}
 
@@ -1059,7 +1063,7 @@ gb_internal void lb_lower_for_fast_isel(lbModule *m) {
 
 		for (LLVMBasicBlockRef bb = LLVMGetFirstBasicBlock(fn); bb != nullptr; bb = LLVMGetNextBasicBlock(bb)) {
 			for (LLVMValueRef i = LLVMGetFirstInstruction(bb); i != nullptr; i = LLVMGetNextInstruction(i)) {
-				if (LLVMIsAStoreInst(i) && lb_is_plain_access(i) && lb_is_aggregate_type(LLVMTypeOf(LLVMGetOperand(i, 0)))) {
+				if (LLVMIsAStoreInst(i) && lb_is_plain_access(m, i) && lb_is_aggregate_type(LLVMTypeOf(LLVMGetOperand(i, 0)))) {
 					array_add(&work, i);
 				}
 			}
@@ -1114,7 +1118,7 @@ gb_internal void lb_lower_for_fast_isel(lbModule *m) {
 			      LLVMIsAInsertValueInst(agg) ||
 			      LLVMIsASelectInst(agg)      ||
 			      LLVMIsAPHINode(agg)         ||
-			      (LLVMIsALoadInst(agg) && lb_is_plain_access(agg)))) {
+			      lb_is_plain_load(m, agg))) {
 				continue;
 			}
 
@@ -1135,7 +1139,7 @@ gb_internal void lb_lower_for_fast_isel(lbModule *m) {
 					LLVMValueRef next = LLVMGetNextInstruction(i);
 					if (LLVMGetFirstUse(i) == nullptr &&
 					    (LLVMIsAInsertValueInst(i) || LLVMIsAExtractValueInst(i) || LLVMIsASelectInst(i) || LLVMIsAPHINode(i) ||
-					     LLVMIsAGetElementPtrInst(i) || (LLVMIsALoadInst(i) && lb_is_plain_access(i)))) {
+					     LLVMIsAGetElementPtrInst(i) || lb_is_plain_load(m, i))) {
 						LLVMInstructionEraseFromParent(i);
 						removed = true;
 					}
@@ -1143,5 +1147,51 @@ gb_internal void lb_lower_for_fast_isel(lbModule *m) {
 				}
 			}
 		}
+	}
+}
+
+// NOTE(bill): radlink drops a section with nothing in it yet fails on any relocation against that section.
+// A zero-sized global, such as a `struct{}{}` argument, can be all there is of its section: each one is replaced with a global of one byte.
+gb_internal void lb_pad_zero_sized_globals(lbModule *m) {
+	LLVMTargetDataRef data_layout = LLVMGetModuleDataLayout(m->mod);
+	LLVMTypeRef       byte_type   = LLVMInt8TypeInContext(m->ctx);
+
+	LLVMValueRef next = nullptr;
+	for (LLVMValueRef g = LLVMGetFirstGlobal(m->mod); g != nullptr; g = next) {
+		next = LLVMGetNextGlobal(g);
+		if (LLVMIsDeclaration(g) || LLVMABISizeOfType(data_layout, LLVMGlobalGetValueType(g)) != 0) {
+			continue;
+		}
+
+		LLVMValueRef padded = LLVMAddGlobalInAddressSpace(m->mod, byte_type, "", LLVMGetPointerAddressSpace(LLVMTypeOf(g)));
+		LLVMSetInitializer(padded, LLVMConstNull(byte_type));
+		LLVMSetLinkage(padded, LLVMGetLinkage(g));
+		LLVMSetVisibility(padded, LLVMGetVisibility(g));
+		LLVMSetDLLStorageClass(padded, LLVMGetDLLStorageClass(g));
+		LLVMSetUnnamedAddress(padded, LLVMGetUnnamedAddress(g));
+		LLVMSetGlobalConstant(padded, LLVMIsGlobalConstant(g));
+		LLVMSetExternallyInitialized(padded, LLVMIsExternallyInitialized(g));
+		LLVMSetThreadLocalMode(padded, LLVMGetThreadLocalMode(g));
+		LLVMSetAlignment(padded, LLVMGetAlignment(g));
+		LLVMSetComdat(padded, LLVMGetComdat(g));
+		if (char const *section = LLVMGetSection(g)) {
+			LLVMSetSection(padded, section);
+		}
+
+		size_t metadata_count = 0;
+		LLVMValueMetadataEntry *metadata = LLVMGlobalCopyAllMetadata(g, &metadata_count);
+		for (unsigned i = 0; i < metadata_count; i++) {
+			LLVMGlobalSetMetadata(padded, LLVMValueMetadataEntriesGetKind(metadata, i), LLVMValueMetadataEntriesGetMetadata(metadata, i));
+		}
+		LLVMDisposeValueMetadataEntries(metadata);
+
+		size_t name_len = 0;
+		char const *name_text = LLVMGetValueName2(g, &name_len);
+		gbString name = gb_string_make_length(heap_allocator(), name_text, name_len);
+		defer (gb_string_free(name));
+
+		LLVMReplaceAllUsesWith(g, padded);
+		LLVMDeleteGlobal(g);
+		LLVMSetValueName2(padded, name, name_len);
 	}
 }

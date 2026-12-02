@@ -59,10 +59,7 @@ gb_internal wbProcedure *wb_equal_proc_for_type(wbModule *m, Type *type) {
 }
 
 gb_internal wbValue wb_emit_gen_call(wbProcedure *p, wbProcedure *callee, wbValue a, wbValue b) {
-	auto args = array_make<wbValue>(temporary_allocator(), 2);
-	args[0] = a;
-	args[1] = b;
-	return wb_emit_call(p, callee->type, callee, wb_value_invalid(), args);
+	return wb_emit_call(p, callee->type, callee, wb_value_invalid(), wb_args({a, b}));
 }
 
 // local[base] + offset as a rawptr local
@@ -83,11 +80,7 @@ gb_internal wbValue wb_emit_hash_value(wbProcedure *p, Type *type, wbValue data,
 	TEMPORARY_ALLOCATOR_GUARD();
 
 	if (is_type_simple_compare(type)) {
-		auto args = array_make<wbValue>(temporary_allocator(), 3);
-		args[0] = data;
-		args[1] = seed;
-		args[2] = wb_value_const_int(t_int, type_size_of(type));
-		return wb_emit_runtime_call(p, runtime_default_hasher_fixed_name(m->info), args);
+		return wb_emit_runtime_call(p, runtime_default_hasher_fixed_name(m->info), wb_args({data, seed, wb_value_const_int(t_int, type_size_of(type))}));
 	}
 
 	switch (type->kind) {
@@ -115,7 +108,7 @@ gb_internal wbValue wb_emit_hash_value(wbProcedure *p, Type *type, wbValue data,
 		for (Type *v : type->Union.variants) {
 			wb_push(p, tag);
 			wb_push(p, wb_value_const_int(tag_type, union_variant_index_checked(type, v)));
-			wb_op(p, tag.vt == wbValType_i64 ? wbOp_i64_eq : wbOp_i32_eq);
+			wb_int_op(p, tag.vt, wbOp_i32_eq);
 			wb_open_if(p);
 			wbValue h = wb_emit_gen_call(p, wb_hasher_proc_for_type(m, v), data, res);
 			wb_push(p, h);
@@ -174,25 +167,20 @@ gb_internal wbValue wb_emit_hash_value(wbProcedure *p, Type *type, wbValue data,
 		break;
 	}
 
-	if (is_type_cstring16(type) || is_type_string16(type)) {
-		auto args = array_make<wbValue>(temporary_allocator(), 2);
-		args[0] = data;
-		args[1] = seed;
-		return wb_emit_runtime_call(p, is_type_cstring16(type) ? "default_hasher_cstring16" : "default_hasher_string16", args);
+	char const *string_hasher = nullptr;
+	if (is_type_cstring16(type)) {
+		string_hasher = "default_hasher_cstring16";
+	} else if (is_type_string16(type)) {
+		string_hasher = "default_hasher_string16";
 	} else if (is_type_cstring(type)) {
-		auto args = array_make<wbValue>(temporary_allocator(), 2);
-		args[0] = data;
-		args[1] = seed;
-		return wb_emit_runtime_call(p, "default_hasher_cstring", args);
+		string_hasher = "default_hasher_cstring";
 	} else if (is_type_string(type)) {
-		auto args = array_make<wbValue>(temporary_allocator(), 2);
-		args[0] = data;
-		args[1] = seed;
-		return wb_emit_runtime_call(p, "default_hasher_string", args);
+		string_hasher = "default_hasher_string";
+	}
+	if (string_hasher != nullptr) {
+		return wb_emit_runtime_call(p, string_hasher, wb_args({data, seed}));
 	} else if (is_type_float(type)) {
-		auto args = array_make<wbValue>(temporary_allocator(), 2);
-		args[0] = wb_emit_conv(p, wb_emit_load(p, data.index, 0, type), t_f64);
-		args[1] = seed;
+		auto args = wb_args({wb_emit_conv(p, wb_emit_load(p, data.index, 0, type), t_f64), seed});
 		return wb_emit_runtime_call(p, "default_hasher_f64", args);
 	} else if (is_type_complex(type) || is_type_quaternion(type)) {
 		isize n = is_type_complex(type) ? 2 : 4;
@@ -210,6 +198,11 @@ gb_internal wbValue wb_emit_hash_value(wbProcedure *p, Type *type, wbValue data,
 	return seed;
 }
 
+gb_internal void wb_emit_return_value(wbProcedure *p, wbValue v) {
+	auto values = wb_args({v});
+	wb_emit_return_values(p, values, false);
+}
+
 gb_internal void wb_build_hasher_body(wbProcedure *p) {
 	wbValue data = wb_value_local(0, wbValType_i32, t_rawptr);
 	wbValue seed = wb_value_local(1, wb_valtype_of(t_uintptr), t_uintptr);
@@ -217,9 +210,7 @@ gb_internal void wb_build_hasher_body(wbProcedure *p) {
 	if (res.kind == wbValue_Invalid) {
 		return;
 	}
-	auto values = array_make<wbValue>(temporary_allocator(), 1);
-	values[0] = res;
-	wb_emit_return_values(p, values, false);
+	wb_emit_return_value(p, res);
 }
 
 // Whether the values of `type` at the two pointers are equal, as an i32 value
@@ -243,9 +234,7 @@ gb_internal wbValue wb_emit_equal_at(wbProcedure *p, Type *type, wbValue lhs, wb
 }
 
 gb_internal void wb_emit_return_bool(wbProcedure *p, bool b) {
-	auto values = array_make<wbValue>(temporary_allocator(), 1);
-	values[0] = wb_value_const_int(t_bool, b ? 1 : 0);
-	wb_emit_return_values(p, values, false);
+	wb_emit_return_value(p, wb_value_const_int(t_bool, b ? 1 : 0));
 }
 
 // `if (!cond) return false`
@@ -291,9 +280,7 @@ gb_internal void wb_build_equal_body(wbProcedure *p) {
 			return;
 		}
 		if (is_type_union_maybe_pointer(type)) {
-			auto values = array_make<wbValue>(temporary_allocator(), 1);
-			values[0] = wb_emit_equal_at(p, type->Union.variants[0], lhs, rhs);
-			wb_emit_return_values(p, values, false);
+			wb_emit_return_value(p, wb_emit_equal_at(p, type->Union.variants[0], lhs, rhs));
 			return;
 		}
 		Type *tag_type = union_tag_type(type);
@@ -303,7 +290,7 @@ gb_internal void wb_build_equal_body(wbProcedure *p) {
 		if (type->Union.kind != UnionType_no_nil) {
 			// both nil
 			wb_push(p, ltag);
-			wb_op(p, ltag.vt == wbValType_i64 ? wbOp_i64_eqz : wbOp_i32_eqz);
+			wb_int_op(p, ltag.vt, wbOp_i32_eqz);
 			wb_open_if(p);
 			wb_emit_return_bool(p, true);
 			wb_close(p);
@@ -311,11 +298,9 @@ gb_internal void wb_build_equal_body(wbProcedure *p) {
 		for (Type *v : type->Union.variants) {
 			wb_push(p, ltag);
 			wb_push(p, wb_value_const_int(tag_type, union_variant_index_checked(type, v)));
-			wb_op(p, ltag.vt == wbValType_i64 ? wbOp_i64_eq : wbOp_i32_eq);
+			wb_int_op(p, ltag.vt, wbOp_i32_eq);
 			wb_open_if(p);
-			auto values = array_make<wbValue>(temporary_allocator(), 1);
-			values[0] = wb_emit_equal_at(p, v, lhs, rhs);
-			wb_emit_return_values(p, values, false);
+			wb_emit_return_value(p, wb_emit_equal_at(p, v, lhs, rhs));
 			wb_close(p);
 		}
 		wb_emit_return_bool(p, false);
@@ -360,9 +345,7 @@ gb_internal void wb_build_equal_body(wbProcedure *p) {
 	default:
 		break;
 	}
-	auto values = array_make<wbValue>(temporary_allocator(), 1);
-	values[0] = wb_emit_equal_at(p, type, lhs, rhs);
-	wb_emit_return_values(p, values, false);
+	wb_emit_return_value(p, wb_emit_equal_at(p, type, lhs, rhs));
 }
 
 // Map_Info constants
@@ -379,16 +362,33 @@ gb_internal u32 wb_map_cell_info_addr(wbModule *m, Type *type) {
 
 	Type *st = t_map_cell_info;
 	i64 st_size = type_size_of(st);
-	u8 *bytes = gb_alloc_array(temporary_allocator(), u8, st_size);
-	gb_zero_size(bytes, st_size);
+	u8 *bytes = wb_scratch(st_size);
 	wb_rtti_int(bytes, st, 0, type_size_of(type));
 	wb_rtti_int(bytes, st, 1, type_align_of(type));
 	wb_rtti_int(bytes, st, 2, size);
 	wb_rtti_int(bytes, st, 3, len);
+	u32 addr = wb_const_data_add(m, bytes, st_size, type_align_of(st));
+	string_map_set(&m->map_cell_infos, name, addr);
+	return addr;
+}
 
-	u32 addr = wb_data_alloc(m, st_size, type_align_of(st));
-	wb_data_write(m, addr, bytes, st_size);
-	wb_const_data_register(m, addr, st_size);
+gb_internal u32 wb_soa_field_sizes_addr(wbModule *m, Type *type) {
+	String name = wb_gen_name_from_type("soa_field_sizes", type);
+	u32 *found = string_map_get(&m->map_cell_infos, name);
+	if (found) {
+		return *found;
+	}
+	Type *soa = base_type(type);
+	isize count = soa_field_count(soa);
+	i64 int_size = build_context.int_size;
+	i64 size = gb_max(count, 1)*int_size;
+	u8 *bytes = wb_scratch(size);
+	for (isize i = 0; i < count; i++) {
+		Type *column = base_type(soa->Struct.fields[i]->type);
+		Type *field_type = column->kind == Type_Array ? column->Array.elem : column->MultiPointer.elem;
+		wb_write_le(bytes + i*int_size, cast(u64)type_size_of(field_type), int_size);
+	}
+	u32 addr = wb_const_data_add(m, bytes, size, int_size);
 	string_map_set(&m->map_cell_infos, name, addr);
 	return addr;
 }
@@ -410,16 +410,12 @@ gb_internal u32 wb_map_info_addr(wbModule *m, Type *map_type) {
 
 	Type *st = t_map_info;
 	i64 st_size = type_size_of(st);
-	u8 *bytes = gb_alloc_array(temporary_allocator(), u8, st_size);
-	gb_zero_size(bytes, st_size);
+	u8 *bytes = wb_scratch(st_size);
 	wb_rtti_int(bytes, st, 0, ks);
 	wb_rtti_int(bytes, st, 1, vs);
 	wb_rtti_int(bytes, st, 2, hasher);
 	wb_rtti_int(bytes, st, 3, equal);
-
-	u32 addr = wb_data_alloc(m, st_size, type_align_of(st));
-	wb_data_write(m, addr, bytes, st_size);
-	wb_const_data_register(m, addr, st_size);
+	u32 addr = wb_const_data_add(m, bytes, st_size, type_align_of(st));
 	string_map_set(&m->map_infos, name, addr);
 	return addr;
 }
@@ -508,12 +504,6 @@ gb_internal void wb_map_kvh_data_static(wbProcedure *p, Type *map_type, wbValue 
 	if (hs_) *hs_ = hs;
 }
 
-gb_internal void wb_emit_return_rawptr(wbProcedure *p, wbValue v) {
-	auto values = array_make<wbValue>(temporary_allocator(), 1);
-	values[0] = v;
-	wb_emit_return_values(p, values, false);
-}
-
 gb_internal void wb_build_map_get_body(wbProcedure *p) {
 	Type *type = base_type(p->gen_type);
 	Type *key_type   = type->Map.key;
@@ -531,7 +521,7 @@ gb_internal void wb_build_map_get_body(wbProcedure *p) {
 	wb_push(p, wb_emit_load(p, map_local, cast(i32)len_offset, ft));
 	wb_op(p, wbOp_i32_eqz);
 	wb_open_if(p);
-	wb_emit_return_rawptr(p, nil_ptr);
+	wb_emit_return_value(p, nil_ptr);
 	wb_close(p);
 
 	// a non-empty map has data, so cap = 1 << log2_cap
@@ -603,7 +593,7 @@ gb_internal void wb_build_map_get_body(wbProcedure *p) {
 			if (equal.kind != wbValue_Invalid) {
 				wb_push(p, equal);
 				wb_open_if(p);
-				wb_emit_return_rawptr(p, wb_map_cell_index_static(p, value_type, vs, pos));
+				wb_emit_return_value(p, wb_map_cell_index_static(p, value_type, vs, pos));
 				wb_close(p);
 			}
 		}
@@ -624,7 +614,7 @@ gb_internal void wb_build_map_get_body(wbProcedure *p) {
 	}
 	wb_close(p); // loop
 	wb_close(p); // nil
-	wb_emit_return_rawptr(p, nil_ptr);
+	wb_emit_return_value(p, nil_ptr);
 }
 
 gb_internal void wb_build_map_set_body(wbProcedure *p) {
@@ -643,24 +633,18 @@ gb_internal void wb_build_map_set_body(wbProcedure *p) {
 	// found := __$map_get(m, hash, key); if found != nil { found^ = value^; return found }
 	wbValue found;
 	{
-		auto args = array_make<wbValue>(temporary_allocator(), 3);
-		args[0] = map_ptr;
-		args[1] = hash;
-		args[2] = key_ptr;
+		auto args = wb_args({map_ptr, hash, key_ptr});
 		found = wb_emit_call(p, t_map_get_proc, wb_map_get_proc_for_type(m, type), wb_value_invalid(), args);
 	}
 	wb_push(p, found);
 	wb_open_if(p);
 	wb_emit_copy(p, found.index, 0, value_ptr.index, 0, value_type);
-	wb_emit_return_rawptr(p, found);
+	wb_emit_return_value(p, found);
 	wb_close(p);
 
 	// err, has_grown := __dynamic_map_check_grow(m, info, loc)
 	{
-		auto args = array_make<wbValue>(temporary_allocator(), 3);
-		args[0] = map_ptr;
-		args[1] = info;
-		args[2] = wb_value_memory(loc_local, 0, t_source_code_location);
+		auto args = wb_args({map_ptr, info, wb_value_memory(loc_local, 0, t_source_code_location)});
 		wbProcedure *callee = wb_lookup_runtime_procedure(m, "__dynamic_map_check_grow");
 		wbValue res = wb_emit_call(p, callee->type, callee, wb_value_invalid(), args);
 		wbValue err       = wb_tuple_field(p, res, 0);
@@ -668,7 +652,7 @@ gb_internal void wb_build_map_set_body(wbProcedure *p) {
 
 		wb_push(p, err);
 		wb_open_if(p);
-		wb_emit_return_rawptr(p, nil_ptr);
+		wb_emit_return_value(p, nil_ptr);
 		wb_close(p);
 
 		// the seed depends on the allocation, so rehash the key after growing
@@ -688,13 +672,7 @@ gb_internal void wb_build_map_set_body(wbProcedure *p) {
 	// result := map_insert_hash_dynamic(m, info, hash, key, value); m.len += 1
 	wbValue result;
 	{
-		auto args = array_make<wbValue>(temporary_allocator(), 5);
-		args[0] = map_ptr;
-		args[1] = info;
-		args[2] = hash;
-		args[3] = wb_emit_conv(p, key_ptr, t_uintptr);
-		args[4] = wb_emit_conv(p, value_ptr, t_uintptr);
-		result = wb_emit_runtime_call(p, "map_insert_hash_dynamic", args);
+		result = wb_emit_runtime_call(p, "map_insert_hash_dynamic", wb_args({map_ptr, info, hash, wb_emit_conv(p, key_ptr, t_uintptr), wb_emit_conv(p, value_ptr, t_uintptr)}));
 	}
 	Type *ft = nullptr;
 	i64 len_offset = type_offset_of(t_raw_map, 1, &ft);
@@ -703,7 +681,7 @@ gb_internal void wb_build_map_set_body(wbProcedure *p) {
 	wb_op(p, wbOp_i32_add);
 	wbValue len = wb_pop_to_local(p, wbValType_i32, ft);
 	wb_emit_store(p, map_ptr.index, cast(i32)len_offset, len, ft);
-	wb_emit_return_rawptr(p, wb_emit_conv(p, result, t_rawptr));
+	wb_emit_return_value(p, wb_emit_conv(p, result, t_rawptr));
 }
 
 // Element access
@@ -746,9 +724,7 @@ gb_internal wbValue wb_map_key_hash(wbProcedure *p, wbAddr addr, wbValue key_ptr
 	wb_push(p, data);
 	wb_i32_const(p, ~cast(i32)(MAP_CACHE_LINE_SIZE-1));
 	wb_op(p, wbOp_i32_and);
-	auto args = array_make<wbValue>(temporary_allocator(), 1);
-	args[0] = wb_pop_to_local(p, wbValType_i32, t_uintptr);
-	wbValue seed = wb_emit_runtime_call(p, "map_seed_from_map_data", args);
+	wbValue seed = wb_emit_runtime_call(p, "map_seed_from_map_data", wb_args({wb_pop_to_local(p, wbValType_i32, t_uintptr)}));
 
 	return wb_emit_gen_call(p, wb_hasher_proc_for_type(p->module, bt->Map.key), key_ptr, seed);
 }
@@ -761,11 +737,7 @@ gb_internal wbValue wb_map_get_ptr(wbProcedure *p, wbAddr addr, Type *ptr_type) 
 	wbValue key_ptr = wb_addr_get_ptr(p, wb_addr_memory(p->fp_local, addr.offset, bt->Map.key), t_rawptr);
 	wbValue hash = wb_map_key_hash(p, addr, key_ptr);
 
-	auto args = array_make<wbValue>(temporary_allocator(), 3);
-	args[0] = map_ptr;
-	args[1] = hash;
-	args[2] = key_ptr;
-	wbValue ptr = wb_emit_call(p, t_map_get_proc, wb_map_get_proc_for_type(p->module, bt), wb_value_invalid(), args);
+	wbValue ptr = wb_emit_call(p, t_map_get_proc, wb_map_get_proc_for_type(p->module, bt), wb_value_invalid(), wb_args({map_ptr, hash, key_ptr}));
 	if (ptr.kind != wbValue_Invalid) {
 		ptr.type = ptr_type != nullptr ? ptr_type : alloc_type_pointer(bt->Map.value);
 	}
@@ -815,12 +787,7 @@ gb_internal void wb_map_set(wbProcedure *p, wbAddr addr, wbValue v) {
 	wbValue loc = wb_source_code_location(p, proc_name, pos);
 	GB_ASSERT(loc.kind == wbValue_Memory && loc.index == WB_NO_LOCAL);
 
-	auto args = array_make<wbValue>(temporary_allocator(), 5);
-	args[0] = map_ptr;
-	args[1] = hash;
-	args[2] = key_ptr;
-	args[3] = value_ptr;
-	args[4] = wb_value_const_int(t_source_code_location_ptr, loc.offset);
+	auto args = wb_args({map_ptr, hash, key_ptr, value_ptr, wb_value_const_int(t_source_code_location_ptr, loc.offset)});
 	wbProcedure *callee = wb_map_set_proc_for_type(p->module, bt);
 	wb_emit_call(p, callee->type, callee, wb_value_invalid(), args);
 }

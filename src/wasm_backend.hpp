@@ -323,12 +323,14 @@ struct wbAddr {
 	Type *     map_type; // wbAddr_Map only
 	u8         swizzle_count;      // wbAddr_Swizzle only
 	u8         swizzle_indices[4]; // wbAddr_Swizzle only
+	u8 *       swizzle_wide;
 	u8         bit_size;           // wbAddr_BitField only
 	i32        bit_offset;         // wbAddr_BitField only
 	bool       bit_field_in_local; // wbAddr_BitField only: the backing value is held in local[index] instead of memory
 	Type *     soa_type;           // wbAddr_SoaVariable (and a wbAddr_Swizzle of an #soa element): the container type
 	wbValue    soa_index;          // wbAddr_SoaVariable only: index of the element
 	Ast *      soa_index_expr;     // wbAddr_SoaVariable only: for the bounds check (nullptr once checked)
+	i32        soa_column;
 };
 
 struct wbLocal {

@@ -124,7 +124,6 @@ gb_internal wbValue wb_build_atomic_call(wbProcedure *p, Ast *expr, BuiltinProcI
 	}
 
 	default:
-		wb_unsupported(p, expr, "atomic builtin procedure");
-		return wb_value_invalid();
+		return wb_unsupported(p, expr, "atomic builtin procedure");
 	}
 }

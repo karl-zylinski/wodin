@@ -62,6 +62,8 @@ struct lbAddr {
 		struct {
 			lbValue index;
 			Ast *index_expr;
+			i32 column; // the first column of a `#soa_split` field's value, e.g. `s[i].pos`
+			Type *elem; // the type of that value, or nullptr for the whole element
 		} soa;
 		struct {
 			lbValue index;
@@ -119,14 +121,20 @@ struct lbTypeInfoMembers {
 	lbAddr types;
 	lbAddr names;
 	lbAddr offsets;
-	lbAddr usings;
+	lbAddr field_flags;
 	lbAddr tags;
 
 	isize types_index;
 	isize names_index;
 	isize offsets_index;
-	isize usings_index;
+	isize field_flags_index;
 	isize tags_index;
+
+	isize empty_field_flags_count;
+	isize empty_tags_count;
+
+	lbAddr enum_indices;
+	isize  enum_indices_count;
 };
 
 // A type whose debug info is being lowered, innermost last
@@ -175,8 +183,8 @@ struct lbModule {
 
 	std::atomic<u32> global_array_index;
 
-	PtrMap<Entity *, lbValue> values;           
-	PtrMap<Entity *, lbAddr>  soa_values;       
+	PtrMap<Entity *, lbValue> values;
+	PtrMap<Entity *, lbAddr>  soa_values;
 	StringMap<lbValue>  members;
 	StringMap<lbProcedure *> procedures;
 	PtrMap<LLVMValueRef, Entity *> procedure_values;
@@ -204,7 +212,7 @@ struct lbModule {
 	LLVMMetadataRef debug_compile_unit;
 
 	RecursiveMutex debug_values_mutex;
-	PtrMap<void *, LLVMMetadataRef> debug_values; 
+	PtrMap<void *, LLVMMetadataRef> debug_values;
 	Array<lbDebugTypeFrame> debug_type_frames;
 
 
@@ -214,6 +222,7 @@ struct lbModule {
 	isize             objc_next_block_id;  // Used to name objective-c blocks. Tracked per module.
 
 	PtrMap<u64/*type hash*/, lbAddr> map_cell_info_map; // address of runtime.Map_Info
+	PtrMap<u64/*type hash*/, lbAddr> soa_field_sizes_map; // address of the table from intrinsics.type_soa_field_sizes
 	PtrMap<u64/*type hash*/, lbAddr> map_info_map;      // address of runtime.Map_Cell_Info
 
 	PtrMap<Ast *, lbAddr> exact_value_compound_literal_addr_map; // Key: Ast_CompoundLit
@@ -242,7 +251,7 @@ struct lbGenerator : LinkerData {
 	CheckerInfo *info;
 
 	PtrMap<void *, lbModule *>         modules; // key is `AstPackage *` (`void *` is used for future use)
-	PtrMap<LLVMContextRef, lbModule *> modules_through_ctx; 
+	PtrMap<LLVMContextRef, lbModule *> modules_through_ctx;
 	PtrMap<AstFile *, lbModule *>      file_modules;
 	lbModule                           default_module;
 	Array<lbModule *>                  type_info_modules; // the will be the default module or several as the type info is a lot of data
@@ -256,6 +265,9 @@ struct lbGenerator : LinkerData {
 	isize used_module_count;
 
 	bool modules_in_parallel;
+
+	String target_features;
+	String tune_cpu; // empty: tune for the target CPU
 
 	lbProcedure *startup_runtime;
 	lbProcedure *cleanup_runtime;
@@ -336,6 +348,12 @@ struct lbLifetimeLocal {
 	isize        scope_index;
 };
 
+struct lbMultiAssignCopySlot {
+	Type *       type;
+	LLVMValueRef ptr;
+	bool         in_use;
+};
+
 struct lbTargetList {
 	lbTargetList *prev;
 	bool          is_block;
@@ -367,6 +385,15 @@ struct lbGlobalVariable {
 };
 
 
+struct lbPendingCopy {
+	LLVMValueRef temp;
+	LLVMValueRef copy;
+	LLVMValueRef src;
+	LLVMValueRef local; // the copy is kept if this local's address escapes
+	unsigned     align;
+	i32          call;  // the call an argument copy is for
+};
+
 struct lbProcedure {
 	u32 flags;
 	u16 state_flags;
@@ -387,6 +414,7 @@ struct lbProcedure {
 	bool         is_export;
 	bool         is_entry_point;
 	bool         is_startup;
+	bool         sanitize_address;
 
 	lbFunctionType *abi_function_type;
 
@@ -407,6 +435,7 @@ struct lbProcedure {
 	lbTargetList *   target_list;
 	PtrMap<Entity *, lbValue> direct_parameters;
 	bool             in_multi_assignment;
+	Array<lbMultiAssignCopySlot> multi_assign_copy_slots;
 	Array<LLVMValueRef> raw_input_parameters;
 
 	u32 global_generated_index;
@@ -429,6 +458,7 @@ struct lbProcedure {
 	PtrMap<Ast *, lbValue> selector_values;
 	PtrMap<Ast *, lbAddr>  selector_addr;
 	PtrMap<LLVMValueRef, lbTupleFix> tuple_fix_map;
+	PtrMap<Ast *, lbAddr>  range_snapshot_bases; // the copies of bases the body of a loop over a snapshot writes through
 
 	Array<lbValue> asan_stack_locals;
 
@@ -442,6 +472,13 @@ struct lbProcedure {
 	lbProcedure *objc_names;
 
 	Type *internal_gen_type; // map_set, map_get, etc.
+
+	// -internal-by-value
+	PtrMap<LLVMValueRef, u64> uncaptured_arg_masks;
+	Array<lbPendingCopy>      pending_copies;
+	PtrMap<LLVMValueRef, i32> any_boxes;  // a boxed pointer -> the call it is an argument of
+	Array<i32>                call_stack; // the calls whose arguments are being built
+	i32                       call_count;
 };
 
 
@@ -539,6 +576,7 @@ gb_internal lbValue lb_build_call_expr(lbProcedure *p, Ast *expr, lbValue *sret_
 gb_internal lbProcedure *lb_create_dummy_procedure(lbModule *m, String link_name, Type *type);
 gb_internal void lb_begin_procedure_body(lbProcedure *p);
 gb_internal void lb_end_procedure_body(lbProcedure *p);
+gb_internal unsigned lb_no_alias_data_pointers(Entity *e);
 
 gb_internal lbAddr lb_find_or_generate_context_ptr(lbProcedure *p);
 gb_internal lbContextData *lb_push_context_onto_stack(lbProcedure *p, lbAddr ctx);
@@ -557,6 +595,7 @@ gb_internal void lb_add_foreign_library_path(lbModule *m, Entity *e);
 
 gb_internal lbValue lb_typeid(lbModule *m, Type *type);
 
+gb_internal bool    lb_is_plain_load(lbModule *m, LLVMValueRef value);
 gb_internal lbValue lb_address_from_load_or_generate_local(lbProcedure *p, lbValue value);
 gb_internal i64     lb_known_value_address_alignment(lbProcedure *p, lbValue value, lbValue ptr, i64 assumed);
 gb_internal lbValue lb_aligned_address_from_load_or_generate_local(lbProcedure *p, lbValue value);
@@ -604,6 +643,7 @@ gb_internal lbValue lb_generate_local_array(lbProcedure *p, Type *elem_type, i64
 gb_internal lbValue lb_generate_global_array(lbModule *m, Type *elem_type, i64 count, String prefix, i64 id);
 gb_internal lbValue lb_gen_map_key_hash(lbProcedure *p, lbValue const &map_ptr, lbValue key, lbValue *key_ptr_);
 gb_internal lbValue lb_gen_map_cell_info_ptr(lbModule *m, Type *type);
+gb_internal lbValue lb_gen_soa_field_sizes_ptr(lbModule *m, Type *type);
 gb_internal lbValue lb_gen_map_info_ptr(lbModule *m, Type *map_type);
 
 gb_internal lbValue lb_internal_dynamic_map_get_ptr(lbProcedure *p, lbValue const &map_ptr, lbValue const &key);
@@ -641,6 +681,7 @@ gb_internal lbValue lb_emit_logical_binary_expr(lbProcedure *p, TokenKind op, As
 gb_internal lbValue lb_build_cond(lbProcedure *p, Ast *cond, lbBlock *true_block, lbBlock *false_block);
 
 gb_internal LLVMValueRef llvm_const_named_struct(lbModule *m, Type *t, LLVMValueRef *values, isize value_count_);
+gb_internal LLVMValueRef llvm_const_slice_with_type(lbModule *m, Type *t, LLVMValueRef data, LLVMValueRef len);
 gb_internal LLVMValueRef llvm_const_named_struct_internal(lbModule *m, LLVMTypeRef t, LLVMValueRef *values, isize value_count_, bool force_non_named=false);
 gb_internal void lb_set_entity_from_other_modules_linkage_correctly(lbModule *other_module, Entity *e, String const &name);
 
@@ -669,6 +710,7 @@ gb_internal LLVMValueRef lb_mem_zero_ptr_internal(lbProcedure *p, LLVMValueRef p
 
 gb_internal bool lb_const_has_misaligned_pointer(LLVMTargetDataRef td, LLVMValueRef c, u64 offset, u64 base_align);
 gb_internal void lb_add_attribute_to_proc(lbModule *m, LLVMValueRef proc_value, char const *name, u64 value=0);
+gb_internal void lb_add_tune_cpu_to_proc(lbModule *m, LLVMValueRef proc_value);
 
 gb_internal gb_inline i64 lb_max_zero_init_size(void) {
 	if (build_context.metrics.os == TargetOs_darwin && build_context.metrics.arch == TargetArch_arm64) {
@@ -709,12 +751,13 @@ gb_internal u64 lb_get_metadata_custom_u64(lbModule *m, LLVMValueRef v_ref, Stri
 
 #define LB_STARTUP_RUNTIME_PROC_NAME   "__$startup_runtime"
 #define LB_CLEANUP_RUNTIME_PROC_NAME   "__$cleanup_runtime"
-#define LB_TYPE_INFO_DATA_NAME       "__$type_info_data"
-#define LB_TYPE_INFO_TYPES_NAME      "__$type_info_types_data"
-#define LB_TYPE_INFO_NAMES_NAME      "__$type_info_names_data"
-#define LB_TYPE_INFO_OFFSETS_NAME    "__$type_info_offsets_data"
-#define LB_TYPE_INFO_USINGS_NAME     "__$type_info_usings_data"
-#define LB_TYPE_INFO_TAGS_NAME       "__$type_info_tags_data"
+#define LB_TYPE_INFO_DATA_NAME         "__$type_info_data"
+#define LB_TYPE_INFO_TYPES_NAME        "__$type_info_types_data"
+#define LB_TYPE_INFO_NAMES_NAME        "__$type_info_names_data"
+#define LB_TYPE_INFO_OFFSETS_NAME      "__$type_info_offsets_data"
+#define LB_TYPE_INFO_FIELD_FLAGS_NAME  "__$type_info_field_flags_data"
+#define LB_TYPE_INFO_TAGS_NAME         "__$type_info_tags_data"
+#define LB_TYPE_INFO_ENUM_INDICES_NAME "__$type_info_enum_indices"
 
 
 
@@ -788,6 +831,7 @@ lbCallingConventionKind const lb_calling_convention_map[ProcCC_MAX] = {
 	lbCallingConvention_PreserveMost,  // ProcCC_PreserveMost,
 	lbCallingConvention_PreserveAll,   // ProcCC_PreserveAll,
 
+	lbCallingConvention_X86_VectorCall, // ProcCC_VectorCall,
 };
 
 gb_internal lbCallingConventionKind lb_calling_convention_kind(ProcCallingConvention cc);

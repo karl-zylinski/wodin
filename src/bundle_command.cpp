@@ -169,23 +169,21 @@ gb_internal bool zip_writer_add_file(ZipWriter *w, String name, String path) {
 	return w->ok;
 }
 
-gb_internal GB_COMPARE_PROC(file_info_name_cmp) {
-	return string_compare((cast(FileInfo const *)a)->name, (cast(FileInfo const *)b)->name);
-}
-
 // Adds every file under `dir`, named `prefix` followed by its path relative to `dir`, in a stable order.
-gb_internal bool zip_writer_add_directory(ZipWriter *w, String prefix, String dir) {
+gb_internal bool zip_writer_add_directory_visited(ZipWriter *w, String prefix, String dir, StringSet *visited) {
 	Array<FileInfo> list = {};
 	defer (array_free(&list));
 	if (read_directory(dir, &list) != ReadDirectory_None) {
 		return true; // empty or missing
 	}
-	array_sort(list, file_info_name_cmp);
 
 	for (FileInfo const &fi : list) {
 		String name = concatenate_strings(permanent_allocator(), prefix, fi.name);
 		if (fi.is_dir) {
-			if (!zip_writer_add_directory(w, concatenate_strings(permanent_allocator(), name, str_lit("/")), fi.fullpath)) {
+			if (!file_id_visit(visited, fi.fullpath)) {
+				continue;
+			}
+			if (!zip_writer_add_directory_visited(w, concatenate_strings(permanent_allocator(), name, str_lit("/")), fi.fullpath, visited)) {
 				return false;
 			}
 		} else if (!zip_writer_add_file(w, name, fi.fullpath)) {
@@ -193,6 +191,14 @@ gb_internal bool zip_writer_add_directory(ZipWriter *w, String prefix, String di
 		}
 	}
 	return true;
+}
+
+gb_internal bool zip_writer_add_directory(ZipWriter *w, String prefix, String dir) {
+	StringSet visited = {};
+	string_set_init(&visited, 64);
+	defer (string_set_destroy(&visited));
+	file_id_visit(&visited, dir);
+	return zip_writer_add_directory_visited(w, prefix, dir, &visited);
 }
 
 gb_internal bool zip_writer_finish(ZipWriter *w) {
@@ -271,9 +277,63 @@ gb_internal bool android_has_native_library(String lib_dir) {
 	return false;
 }
 
-// The newest version under `dir`, e.g. "37.0.0" in build-tools or "android-37.2" in platforms.
-// Names that do not start with `prefix` and a number are skipped.
-gb_internal String android_newest_sdk_dir(String dir, String prefix, i32 *major_) {
+// A version such as "37.2" or "37.0.0". Anything after it is ignored, e.g. "-rc1" or " rc1".
+gb_internal bool android_parse_sdk_version(String s, i64 version[3]) {
+	if (s.len == 0 || !gb_char_is_digit(s[0])) {
+		return false;
+	}
+	isize part = 0;
+	for (isize i = 0; i < s.len && part < 3; i++) {
+		if (gb_char_is_digit(s[i])) {
+			version[part] = version[part]*10 + (s[i]-'0');
+		} else if (s[i] == '.') {
+			part += 1;
+		} else {
+			break;
+		}
+	}
+	return true;
+}
+
+// The version of the SDK package in `package_dir`, from the `key` line of its source.properties.
+// Every package ships that file, also when unzipped by hand. Without it, the folder name after
+// `prefix` is the version. Returns false for a preview (one with a codename).
+gb_internal bool android_sdk_package_version(FileInfo const &package_dir, String prefix, String key, i64 version[3]) {
+	String path = concatenate_strings(temporary_allocator(), package_dir.fullpath, str_lit("/source.properties"));
+	gbFileContents fc = gb_file_read_contents(temporary_allocator(), false, alloc_cstring(temporary_allocator(), path));
+	String contents = make_string(cast(u8 *)fc.data, fc.size);
+
+	String value    = {};
+	String codename = {};
+
+	String          line = {};
+	String_Iterator it   = {contents, 0};
+	while (string_split_iterator_next(&it, '\n', &line)) {
+		isize eq = string_index_byte(line, '=');
+		if (eq < 0) {
+			continue;
+		}
+		String name = string_trim_whitespace(substring(line, 0, eq));
+		if (name == key) {
+			value = string_trim_whitespace(substring(line, eq+1, line.len));
+		} else if (name == "AndroidVersion.CodeName") {
+			codename = string_trim_whitespace(substring(line, eq+1, line.len));
+		}
+	}
+
+	if (codename.len != 0) {
+		return false;
+	}
+	if (value.len != 0) {
+		return android_parse_sdk_version(value, version);
+	}
+	return string_starts_with(package_dir.name, prefix) && android_parse_sdk_version(substring(package_dir.name, prefix.len, package_dir.name.len), version);
+}
+
+// The newest package under `dir`, e.g. "37.0.0" in build-tools or "android-37.2" in platforms.
+// The version comes from the package's source.properties, not its folder name. A platform
+// unzipped by hand is named after its Android release: "android-16" holds API 36.
+gb_internal String android_newest_sdk_dir(String dir, String prefix, String key, i32 *major_) {
 	Array<FileInfo> list = {};
 	defer (array_free(&list));
 	if (read_directory(dir, &list) != ReadDirectory_None) {
@@ -283,23 +343,9 @@ gb_internal String android_newest_sdk_dir(String dir, String prefix, i32 *major_
 	String best = {};
 	i64 best_version[3] = {-1, -1, -1};
 	for (FileInfo const &fi : list) {
-		if (!fi.is_dir || !string_starts_with(fi.name, prefix)) {
-			continue;
-		}
-		String s = substring(fi.name, prefix.len, fi.name.len);
-		if (s.len == 0 || !gb_char_is_digit(s[0])) {
-			continue;
-		}
 		i64 version[3] = {};
-		isize part = 0;
-		for (isize i = 0; i < s.len && part < 3; i++) {
-			if (gb_char_is_digit(s[i])) {
-				version[part] = version[part]*10 + (s[i]-'0');
-			} else if (s[i] == '.') {
-				part += 1;
-			} else {
-				break; // e.g. "-rc1"
-			}
+		if (!fi.is_dir || !android_sdk_package_version(fi, prefix, key, version)) {
+			continue;
 		}
 		bool newer = false;
 		for (isize i = 0; i < 3; i++) {
@@ -323,7 +369,7 @@ gb_internal String android_newest_sdk_dir(String dir, String prefix, i32 *major_
 
 gb_internal void android_remove_directory(String path) {
 #if defined(GB_SYSTEM_WINDOWS)
-	String16 wpath = string_to_string16(temporary_allocator(), path);
+	String16 wpath = string_to_win32_path(temporary_allocator(), path);
 	RemoveDirectoryW(alloc_wstring(temporary_allocator(), wpath));
 #else
 	rmdir(alloc_cstring(temporary_allocator(), path));
@@ -354,21 +400,22 @@ i32 bundle_android(String original_init_directory) {
 	String sdk = normalize_path(temporary_allocator(), build_context.ODIN_ANDROID_SDK, NIX_SEPARATOR_STRING);
 
 	// Any recent build-tools work, so use the newest. The newest platform is the target SDK.
-	String build_tools = android_newest_sdk_dir(concatenate_strings(temporary_allocator(), sdk, str_lit("build-tools/")), str_lit(""), nullptr);
+	String build_tools = android_newest_sdk_dir(concatenate_strings(temporary_allocator(), sdk, str_lit("build-tools/")), str_lit(""), str_lit("Pkg.Revision"), nullptr);
 	if (build_tools.len == 0) {
 		gb_printf_err("Error: no build-tools found in %.*sbuild-tools/\n", LIT(sdk));
 		gb_printf_err("\tSet ODIN_ANDROID_SDK to the Android SDK, and install build-tools with sdkmanager\n");
 		return 1;
 	}
 	i32 target_api_level = 0;
-	String platform = android_newest_sdk_dir(concatenate_strings(temporary_allocator(), sdk, str_lit("platforms/")), str_lit("android-"), &target_api_level);
+	String platform = android_newest_sdk_dir(concatenate_strings(temporary_allocator(), sdk, str_lit("platforms/")), str_lit("android-"), str_lit("AndroidVersion.ApiLevel"), &target_api_level);
 	if (platform.len == 0) {
 		gb_printf_err("Error: no platforms found in %.*splatforms/\n", LIT(sdk));
 		gb_printf_err("\tInstall one with sdkmanager, e.g. \"platforms;android-%d\"\n", ODIN_ANDROID_API_LEVEL);
 		return 1;
 	}
 	if (target_api_level < ODIN_ANDROID_API_LEVEL) {
-		gb_printf_err("Error: the newest platform, %.*s, is older than the minimum API level of %d\n", LIT(platform), ODIN_ANDROID_API_LEVEL);
+		gb_printf_err("Error: the newest platform, %.*s (API %d), is older than the minimum API level of %d\n", LIT(platform), target_api_level, ODIN_ANDROID_API_LEVEL);
+		gb_printf_err("\tInstall a newer one with sdkmanager, e.g. \"platforms;android-%d\"\n", ODIN_ANDROID_API_LEVEL);
 		return 1;
 	}
 	String android_jar = concatenate_strings(temporary_allocator(), platform, str_lit("android.jar"));
@@ -463,9 +510,11 @@ i32 bundle_android(String original_init_directory) {
 	if (has_res) {
 		TIME_SECTION("Android aapt2 compile");
 		gb_string_clear(cmd);
-		cmd = gb_string_append_fmt(cmd, "\"%.*saapt2\" compile", LIT(build_tools));
-		cmd = gb_string_append_fmt(cmd, " --dir \"%.*s\"", LIT(res_dir));
-		cmd = gb_string_append_fmt(cmd, " -o \"%.*s\"", LIT(res_zip));
+		cmd = append_quoted(cmd, concatenate_strings(temporary_allocator(), build_tools, str_lit("aapt2")));
+		cmd = gb_string_appendc(cmd, " compile --dir ");
+		cmd = append_quoted(cmd, res_dir);
+		cmd = gb_string_appendc(cmd, " -o ");
+		cmd = append_quoted(cmd, res_zip);
 		result = system_exec_command_line_app("android-aapt2-compile", "%s", cmd);
 		if (result) {
 			return result;
@@ -475,18 +524,24 @@ i32 bundle_android(String original_init_directory) {
 	TIME_SECTION("Android aapt2 link");
 	{
 		gb_string_clear(cmd);
-		cmd = gb_string_append_fmt(cmd, "\"%.*saapt2\" link", LIT(build_tools));
-		cmd = gb_string_append_fmt(cmd, " -o \"%.*s\"", LIT(linked_zip));
-		cmd = gb_string_append_fmt(cmd, " -I \"%.*s\"", LIT(android_jar));
-		cmd = gb_string_append_fmt(cmd, " --manifest \"%.*s\"", LIT(manifest));
+		cmd = append_quoted(cmd, concatenate_strings(temporary_allocator(), build_tools, str_lit("aapt2")));
+		cmd = gb_string_appendc(cmd, " link -o ");
+		cmd = append_quoted(cmd, linked_zip);
+		cmd = gb_string_appendc(cmd, " -I ");
+		cmd = append_quoted(cmd, android_jar);
+		cmd = gb_string_appendc(cmd, " --manifest ");
+		cmd = append_quoted(cmd, manifest);
 		if (app_bundle) {
 			cmd = gb_string_appendc(cmd, " --proto-format");
 		}
 		if (has_res) {
-			cmd = gb_string_append_fmt(cmd, " -R \"%.*s\" --auto-add-overlay", LIT(res_zip));
+			cmd = gb_string_appendc(cmd, " -R ");
+			cmd = append_quoted(cmd, res_zip);
+			cmd = gb_string_appendc(cmd, " --auto-add-overlay");
 		}
 		if (path_is_directory(assets_dir)) {
-			cmd = gb_string_append_fmt(cmd, " -A \"%.*s\"", LIT(assets_dir));
+			cmd = gb_string_appendc(cmd, " -A ");
+			cmd = append_quoted(cmd, assets_dir);
 		}
 		// Defaults for what the manifest leaves out.
 		cmd = gb_string_append_fmt(cmd, " --min-sdk-version %d", ODIN_ANDROID_API_LEVEL);
@@ -533,9 +588,13 @@ i32 bundle_android(String original_init_directory) {
 		TIME_SECTION("Android bundletool");
 		{
 			gb_string_clear(cmd);
-			cmd = gb_string_append_fmt(cmd, "\"%.*sjava\" -jar \"%.*s\" build-bundle", LIT(java_bin), LIT(bundletool));
-			cmd = gb_string_append_fmt(cmd, " \"--modules=%.*s\"", LIT(module_zip));
-			cmd = gb_string_append_fmt(cmd, " \"--output=%.*s\"", LIT(output));
+			cmd = append_quoted(cmd, concatenate_strings(temporary_allocator(), java_bin, str_lit("java")));
+			cmd = gb_string_appendc(cmd, " -jar ");
+			cmd = append_quoted(cmd, bundletool);
+			cmd = gb_string_appendc(cmd, " build-bundle ");
+			cmd = append_quoted(cmd, concatenate_strings(temporary_allocator(), str_lit("--modules="), module_zip));
+			cmd = gb_string_appendc(cmd, " ");
+			cmd = append_quoted(cmd, concatenate_strings(temporary_allocator(), str_lit("--output="), output));
 			cmd = gb_string_appendc(cmd, " --overwrite");
 			result = system_exec_command_line_app("android-bundletool", "%s", cmd);
 			if (result) {
@@ -546,12 +605,17 @@ i32 bundle_android(String original_init_directory) {
 		TIME_SECTION("Android jarsigner");
 		{
 			gb_string_clear(cmd);
-			cmd = gb_string_append_fmt(cmd, "\"%.*sjarsigner\"", LIT(java_bin));
-			cmd = gb_string_append_fmt(cmd, " -keystore \"%.*s\"", LIT(keystore));
+			cmd = append_quoted(cmd, concatenate_strings(temporary_allocator(), java_bin, str_lit("jarsigner")));
+			cmd = gb_string_appendc(cmd, " -keystore ");
+			cmd = append_quoted(cmd, keystore);
 			if (keystore_password.len != 0) {
-				cmd = gb_string_append_fmt(cmd, " -storepass \"%.*s\"", LIT(keystore_password));
+				cmd = gb_string_appendc(cmd, " -storepass ");
+				cmd = append_quoted(cmd, keystore_password);
 			}
-			cmd = gb_string_append_fmt(cmd, " \"%.*s\" \"%.*s\"", LIT(output), LIT(keystore_alias));
+			cmd = gb_string_appendc(cmd, " ");
+			cmd = append_quoted(cmd, output);
+			cmd = gb_string_appendc(cmd, " ");
+			cmd = append_quoted(cmd, keystore_alias);
 			result = system_exec_command_line_app("android-jarsigner", "%s", cmd);
 			if (result) {
 				return result;
@@ -561,10 +625,12 @@ i32 bundle_android(String original_init_directory) {
 		TIME_SECTION("Android zipalign");
 		{
 			gb_string_clear(cmd);
-			cmd = gb_string_append_fmt(cmd, "\"%.*szipalign\"", LIT(build_tools));
+			cmd = append_quoted(cmd, concatenate_strings(temporary_allocator(), build_tools, str_lit("zipalign")));
 			// Uncompressed native libraries must start on a page, which is up to 16 KiB on Android 15 and later.
-			cmd = gb_string_appendc(cmd, " -P 16 -f 4");
-			cmd = gb_string_append_fmt(cmd, " \"%.*s\" \"%.*s\"", LIT(module_zip), LIT(output));
+			cmd = gb_string_appendc(cmd, " -P 16 -f 4 ");
+			cmd = append_quoted(cmd, module_zip);
+			cmd = gb_string_appendc(cmd, " ");
+			cmd = append_quoted(cmd, output);
 			result = system_exec_command_line_app("android-zipalign", "%s", cmd);
 			if (result) {
 				return result;
@@ -575,18 +641,22 @@ i32 bundle_android(String original_init_directory) {
 		{
 			gb_string_clear(cmd);
 		#if defined(GB_SYSTEM_WINDOWS)
-			cmd = gb_string_append_fmt(cmd, "\"%.*sapksigner.bat\" sign", LIT(build_tools));
+			cmd = append_quoted(cmd, concatenate_strings(temporary_allocator(), build_tools, str_lit("apksigner.bat")));
 		#else
-			cmd = gb_string_append_fmt(cmd, "\"%.*sapksigner\" sign", LIT(build_tools));
+			cmd = append_quoted(cmd, concatenate_strings(temporary_allocator(), build_tools, str_lit("apksigner")));
 		#endif
-			cmd = gb_string_append_fmt(cmd, " --ks \"%.*s\"", LIT(keystore));
+			cmd = gb_string_appendc(cmd, " sign --ks ");
+			cmd = append_quoted(cmd, keystore);
 			if (keystore_alias.len != 0) {
-				cmd = gb_string_append_fmt(cmd, " --ks-key-alias \"%.*s\"", LIT(keystore_alias));
+				cmd = gb_string_appendc(cmd, " --ks-key-alias ");
+				cmd = append_quoted(cmd, keystore_alias);
 			}
 			if (keystore_password.len != 0) {
-				cmd = gb_string_append_fmt(cmd, " --ks-pass \"pass:%.*s\"", LIT(keystore_password));
+				cmd = gb_string_appendc(cmd, " --ks-pass ");
+				cmd = append_quoted(cmd, concatenate_strings(temporary_allocator(), str_lit("pass:"), keystore_password));
 			}
-			cmd = gb_string_append_fmt(cmd, " \"%.*s\"", LIT(output));
+			cmd = gb_string_appendc(cmd, " ");
+			cmd = append_quoted(cmd, output);
 			result = system_exec_command_line_app("android-apksigner", "%s", cmd);
 			if (result) {
 				return result;

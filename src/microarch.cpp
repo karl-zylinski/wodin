@@ -48,10 +48,22 @@ gb_internal String get_final_microarchitecture() {
 	return microarch;
 }
 
+// NOTE: LLVM tunes for the CPU it targets unless a procedure names another with "tune-cpu".
+// The default `x86-64-v2` tunes for Sandy Bridge, where unaligned 256-bit loads and stores are slow:
+// a procedure enabling AVX with `enable_target_feature` splits every one of them in two.
+// Like clang, tune for `generic` when no -microarch is given.
+gb_internal String get_tune_microarchitecture() {
+	if (build_context.microarch.len == 0 && build_context.metrics.arch == TargetArch_amd64) {
+		return str_lit("generic");
+	}
+	return {};
+}
+
 gb_internal String get_default_features() {
 	BuildContext *bc = &build_context;
 
-	if (bc->microarch == str_lit("native")) {
+	bool is_native = bc->microarch == str_lit("native");
+	if (is_native) {
 #if defined(ODIN_NO_LLVM)
 		gb_printf_err("-microarch:native is not available in a compiler built without LLVM\n");
 		gb_exit(1);
@@ -60,14 +72,16 @@ gb_internal String get_default_features() {
 		String features = make_string_c(LLVMGetHostCPUFeatures());
 #endif
 
-		// Update the features string so LLVM uses it later.
-		if (bc->target_features_string.len > 0) {
-			bc->target_features_string = concatenate3_strings(permanent_allocator(), features, str_lit(","), bc->target_features_string);
-		} else {
-			bc->target_features_string = features;
-		}
+		if (features.len > 0) {
+			// Update the features string so LLVM uses it later.
+			if (bc->target_features_string.len > 0) {
+				bc->target_features_string = concatenate3_strings(permanent_allocator(), features, str_lit(","), bc->target_features_string);
+			} else {
+				bc->target_features_string = features;
+			}
 
-		return features;
+			return features;
+		}
 	}
 
 	int off = 0;
@@ -100,6 +114,10 @@ gb_internal String get_default_features() {
 		if (microarch_features_list[i].microarch == microarch) {
 			return microarch_features_list[i].features;
 		}
+	}
+
+	if (is_native) {
+		return {};
 	}
 
 	GB_PANIC("unknown microarch: %.*s", LIT(microarch));

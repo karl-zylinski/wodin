@@ -138,8 +138,7 @@ gb_internal wbValue wb_build_simd_memory_builtin(wbProcedure *p, Ast *expr, Buil
 	i64   count = bvt->SimdVector.count;
 	Type *melem = base_type(mask_type)->SimdVector.elem;
 	if (wb_valtype_of(elem) == wbValType_Invalid) {
-		wb_unsupported_type(p, expr, val_type);
-		return wb_value_invalid();
+		return wb_unsupported_type(p, expr, val_type);
 	}
 
 	bool ptr_per_lane = id == BuiltinProc_simd_gather || id == BuiltinProc_simd_scatter;
@@ -252,14 +251,12 @@ gb_internal wbValue wb_build_simd_builtin(wbProcedure *p, Ast *expr, BuiltinProc
 	Type *vt = arg0_type != nullptr && is_type_simd_vector(arg0_type) ? arg0_type : type;
 	Type *bvt = vt != nullptr ? base_type(vt) : nullptr;
 	if (bvt == nullptr || bvt->kind != Type_SimdVector) {
-		wb_unsupported(p, expr, "simd builtin procedure");
-		return wb_value_invalid();
+		return wb_unsupported(p, expr, "simd builtin procedure");
 	}
 	Type *elem = bvt->SimdVector.elem;
 	i64 count = bvt->SimdVector.count;
 	if (wb_valtype_of(elem) == wbValType_Invalid) {
-		wb_unsupported_type(p, expr, vt);
-		return wb_value_invalid();
+		return wb_unsupported_type(p, expr, vt);
 	}
 
 	switch (id) {
@@ -374,8 +371,7 @@ gb_internal wbValue wb_build_simd_builtin(wbProcedure *p, Ast *expr, BuiltinProc
 				}
 				r = wb_pop_to_local(p, evt, elem);
 			} else {
-				wb_unsupported(p, expr, "simd builtin procedure on this lane type");
-				return wb_value_invalid();
+				return wb_unsupported(p, expr, "simd builtin procedure on this lane type");
 			}
 			if (r.kind == wbValue_Invalid) {
 				return r;
@@ -501,7 +497,7 @@ gb_internal wbValue wb_build_simd_builtin(wbProcedure *p, Ast *expr, BuiltinProc
 			wb_push(p, wb_simd_lane_load(p, a, i));
 			wb_push(p, wb_simd_lane_load(p, b, i));
 			wb_push(p, wb_simd_lane_load(p, c, i));
-			wb_op(p, wb_valtype_of(celem) == wbValType_i64 ? wbOp_i64_eqz : wbOp_i32_eqz);
+			wb_int_op(p, wb_valtype_of(celem), wbOp_i32_eqz);
 			wb_op(p, wbOp_i32_eqz);
 			wb_op(p, wbOp_select);
 			wb_simd_lane_store(p, res, i, wb_pop_to_local(p, rvt, relem));
@@ -545,13 +541,34 @@ gb_internal wbValue wb_build_simd_builtin(wbProcedure *p, Ast *expr, BuiltinProc
 		}
 		TypeAndValue tav = type_and_value_of_expr(args[1]);
 		GB_ASSERT(tav.value.kind == ExactValue_Integer);
-		i64 n = exact_value_to_i64(tav.value) % count;
+		i64 n = ((exact_value_to_i64(tav.value) % count) + count) % count;
 		if (id == BuiltinProc_simd_lanes_rotate_right) {
 			n = (count - n) % count;
 		}
 		wbAddr res = wb_add_temp(p, type);
 		for (i64 i = 0; i < count; i++) {
 			wb_simd_lane_store(p, res, i, wb_simd_lane_load(p, a, (i+n) % count));
+		}
+		return wb_value_memory(res.index, res.offset, type);
+	}
+
+	case BuiltinProc_simd_lanes_shift_left:
+	case BuiltinProc_simd_lanes_shift_right: {
+		wbAddr a = wb_simd_arg(p, args[0], vt);
+		if (a.kind == wbAddr_Invalid) {
+			return wb_value_invalid();
+		}
+		TypeAndValue tav = type_and_value_of_expr(args[1]);
+		GB_ASSERT(tav.value.kind == ExactValue_Integer);
+		i64 k = exact_value_to_i64(tav.value);
+		wbAddr res = wb_add_temp(p, type);
+		wb_emit_zero(p, res.index, res.offset, type);
+		for (i64 i = 0; i < count; i++) {
+			i64 src = id == BuiltinProc_simd_lanes_shift_left ? i+k : i-k;
+			if (k < 0 || src < 0 || src >= count) {
+				continue;
+			}
+			wb_simd_lane_store(p, res, i, wb_simd_lane_load(p, a, src));
 		}
 		return wb_value_memory(res.index, res.offset, type);
 	}
@@ -589,8 +606,7 @@ gb_internal wbValue wb_build_simd_builtin(wbProcedure *p, Ast *expr, BuiltinProc
 		}
 		wbValType evt = wb_valtype_of(elem);
 		if (evt != wbValType_f32 && evt != wbValType_f64) {
-			wb_unsupported(p, expr, "simd builtin procedure on this lane type");
-			return wb_value_invalid();
+			return wb_unsupported(p, expr, "simd builtin procedure on this lane type");
 		}
 		wbValue one = wb_emit_conv(p, wb_value_const_int(t_int, 1), elem);
 		wbAddr res = wb_add_temp(p, type);
@@ -669,8 +685,7 @@ gb_internal wbValue wb_build_simd_builtin(wbProcedure *p, Ast *expr, BuiltinProc
 		}
 		wbValType rvt = wb_valtype_of(type);
 		if (rvt != wbValType_i32 && rvt != wbValType_i64) {
-			wb_unsupported_type(p, expr, type);
-			return wb_value_invalid();
+			return wb_unsupported_type(p, expr, type);
 		}
 		i64 bits = 8*type_size_of(elem);
 		// boolean lanes are tested as the unsigned integer of the same width
@@ -690,7 +705,7 @@ gb_internal wbValue wb_build_simd_builtin(wbProcedure *p, Ast *expr, BuiltinProc
 		wbValue mask = wb_value_const_int(ielem, bit);
 		wbValue zero = wb_value_const_int(ielem, 0);
 		u32 acc = wb_add_local(p, rvt);
-		if (rvt == wbValType_i64) wb_i64_const(p, 0); else wb_i32_const(p, 0);
+		wb_int_const(p, rvt, 0);
 		wb_local_set(p, acc);
 		for (i64 i = 0; i < count; i++) {
 			wbValue x = wb_emit_arith(p, expr, Token_And, wb_simd_lane_load(p, a, i), mask, ielem, ielem);
@@ -755,17 +770,17 @@ gb_internal wbValue wb_build_simd_builtin(wbProcedure *p, Ast *expr, BuiltinProc
 	}
 
 	case BuiltinProc_simd_odd_even: {
+		// TODO-UPDATE-COMMENT: upstream changed simd_odd_even to interleave: lane i comes from `a` when i is odd and from `b` when i is even
+		// ---
 		// the odd lanes of `a` followed by the even lanes of `b`
 		wbAddr a = wb_simd_arg(p, args[0], vt);
 		wbAddr b = wb_simd_arg(p, args[1], vt);
 		if (a.kind == wbAddr_Invalid || b.kind == wbAddr_Invalid) {
 			return wb_value_invalid();
 		}
-		i64 half = count/2;
 		wbAddr res = wb_add_temp(p, type);
-		for (i64 i = 0; i < half; i++) {
-			wb_simd_lane_store(p, res, i,      wb_simd_lane_load(p, a, 2*i + 1));
-			wb_simd_lane_store(p, res, i+half, wb_simd_lane_load(p, b, 2*i));
+		for (i64 i = 0; i < count; i++) {
+			wb_simd_lane_store(p, res, i, wb_simd_lane_load(p, (i & 1) ? a : b, i));
 		}
 		return wb_value_memory(res.index, res.offset, type);
 	}
@@ -910,6 +925,5 @@ gb_internal wbValue wb_build_simd_builtin(wbProcedure *p, Ast *expr, BuiltinProc
 	default:
 		break;
 	}
-	wb_unsupported(p, expr, "simd builtin procedure");
-	return wb_value_invalid();
+	return wb_unsupported(p, expr, "simd builtin procedure");
 }

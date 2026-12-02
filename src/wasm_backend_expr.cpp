@@ -6,43 +6,143 @@ gb_internal void    wb_emit_return_values(wbProcedure *p, Array<wbValue> const &
 gb_internal wbValue wb_emit_call(wbProcedure *p, Type *pt, wbProcedure *callee, wbValue proc_value, Array<wbValue> const &args);
 gb_internal wbValue wb_build_slice_expr(wbProcedure *p, Ast *expr);
 
+// Calls `f(node)` for `node` and, if it returns true, for its descendants
+template <typename F>
+gb_internal void wb_walk_ast(Ast *node, F &&f) {
+	if (node == nullptr || !f(node)) {
+		return;
+	}
+	switch (node->kind) {
+	case Ast_ParenExpr:        wb_walk_ast(node->ParenExpr.expr, f); break;
+	case Ast_UnaryExpr:        wb_walk_ast(node->UnaryExpr.expr, f); break;
+	case Ast_BinaryExpr:
+		wb_walk_ast(node->BinaryExpr.left, f);
+		wb_walk_ast(node->BinaryExpr.right, f);
+		break;
+	case Ast_SelectorExpr:     wb_walk_ast(node->SelectorExpr.expr, f); break;
+	case Ast_ImplicitSelectorExpr: break;
+	case Ast_SelectorCallExpr: wb_walk_ast(node->SelectorCallExpr.call, f); break;
+	case Ast_IndexExpr:
+		wb_walk_ast(node->IndexExpr.expr, f);
+		wb_walk_ast(node->IndexExpr.index, f);
+		break;
+	case Ast_MatrixIndexExpr:
+		wb_walk_ast(node->MatrixIndexExpr.expr, f);
+		wb_walk_ast(node->MatrixIndexExpr.row_index, f);
+		wb_walk_ast(node->MatrixIndexExpr.column_index, f);
+		break;
+	case Ast_SliceExpr:
+		wb_walk_ast(node->SliceExpr.expr, f);
+		wb_walk_ast(node->SliceExpr.low, f);
+		wb_walk_ast(node->SliceExpr.high, f);
+		break;
+	case Ast_DerefExpr:        wb_walk_ast(node->DerefExpr.expr, f); break;
+	case Ast_CallExpr:
+		wb_walk_ast(node->CallExpr.proc, f);
+		for (Ast *arg : node->CallExpr.args) wb_walk_ast(arg, f);
+		break;
+	case Ast_FieldValue:       wb_walk_ast(node->FieldValue.value, f); break;
+	case Ast_CompoundLit:
+		for (Ast *elem : node->CompoundLit.elems) wb_walk_ast(elem, f);
+		break;
+	case Ast_TypeCast:         wb_walk_ast(node->TypeCast.expr, f); break;
+	case Ast_AutoCast:         wb_walk_ast(node->AutoCast.expr, f); break;
+	case Ast_TernaryIfExpr:
+		wb_walk_ast(node->TernaryIfExpr.cond, f);
+		wb_walk_ast(node->TernaryIfExpr.x, f);
+		wb_walk_ast(node->TernaryIfExpr.y, f);
+		break;
+	case Ast_TernaryWhenExpr:
+		wb_walk_ast(node->TernaryWhenExpr.x, f);
+		wb_walk_ast(node->TernaryWhenExpr.y, f);
+		break;
+	case Ast_OrElseExpr:
+		wb_walk_ast(node->OrElseExpr.x, f);
+		wb_walk_ast(node->OrElseExpr.y, f);
+		break;
+	case Ast_OrReturnExpr:     wb_walk_ast(node->OrReturnExpr.expr, f); break;
+	case Ast_OrBranchExpr:     wb_walk_ast(node->OrBranchExpr.expr, f); break;
+	case Ast_TypeAssertion:    wb_walk_ast(node->TypeAssertion.expr, f); break;
+
+	case Ast_ExprStmt:         wb_walk_ast(node->ExprStmt.expr, f); break;
+	case Ast_AssignStmt:
+		for (Ast *e : node->AssignStmt.lhs) wb_walk_ast(e, f);
+		for (Ast *e : node->AssignStmt.rhs) wb_walk_ast(e, f);
+		break;
+	case Ast_BlockStmt:
+		for (Ast *s : node->BlockStmt.stmts) wb_walk_ast(s, f);
+		break;
+	case Ast_IfStmt:
+		wb_walk_ast(node->IfStmt.init, f);
+		wb_walk_ast(node->IfStmt.cond, f);
+		wb_walk_ast(node->IfStmt.body, f);
+		wb_walk_ast(node->IfStmt.else_stmt, f);
+		break;
+	case Ast_WhenStmt:
+		wb_walk_ast(node->WhenStmt.body, f);
+		wb_walk_ast(node->WhenStmt.else_stmt, f);
+		break;
+	case Ast_ReturnStmt:
+		for (Ast *e : node->ReturnStmt.results) wb_walk_ast(e, f);
+		break;
+	case Ast_ForStmt:
+		wb_walk_ast(node->ForStmt.init, f);
+		wb_walk_ast(node->ForStmt.cond, f);
+		wb_walk_ast(node->ForStmt.post, f);
+		wb_walk_ast(node->ForStmt.body, f);
+		break;
+	case Ast_RangeStmt:
+		wb_walk_ast(node->RangeStmt.init, f);
+		wb_walk_ast(node->RangeStmt.expr, f);
+		wb_walk_ast(node->RangeStmt.body, f);
+		break;
+	case Ast_UnrollRangeStmt:
+		wb_walk_ast(node->UnrollRangeStmt.init, f);
+		wb_walk_ast(node->UnrollRangeStmt.expr, f);
+		wb_walk_ast(node->UnrollRangeStmt.body, f);
+		break;
+	case Ast_SwitchStmt:
+		wb_walk_ast(node->SwitchStmt.init, f);
+		wb_walk_ast(node->SwitchStmt.tag, f);
+		wb_walk_ast(node->SwitchStmt.body, f);
+		break;
+	case Ast_TypeSwitchStmt:
+		wb_walk_ast(node->TypeSwitchStmt.tag, f);
+		wb_walk_ast(node->TypeSwitchStmt.body, f);
+		break;
+	case Ast_CaseClause:
+		for (Ast *e : node->CaseClause.list) wb_walk_ast(e, f);
+		for (Ast *s : node->CaseClause.stmts) wb_walk_ast(s, f);
+		break;
+	case Ast_DeferStmt:        wb_walk_ast(node->DeferStmt.stmt, f); break;
+	case Ast_ValueDecl:
+		for (Ast *e : node->ValueDecl.values) wb_walk_ast(e, f);
+		break;
+	default:
+		break;
+	}
+}
+
 // Conservative check for whether evaluating an expression may run user code
 // (and thereby change variables whose registers we have already picked up).
 gb_internal bool wb_expr_has_call(Ast *expr) {
-	if (expr == nullptr) {
-		return false;
-	}
-	switch (expr->kind) {
-	case Ast_CallExpr:
-	case Ast_ProcLit:
-	case Ast_OrElseExpr:
-	case Ast_OrReturnExpr:
-	case Ast_OrBranchExpr:
-		return true;
-	case Ast_ParenExpr:       return wb_expr_has_call(expr->ParenExpr.expr);
-	case Ast_UnaryExpr:       return wb_expr_has_call(expr->UnaryExpr.expr);
-	case Ast_BinaryExpr:      return wb_expr_has_call(expr->BinaryExpr.left) || wb_expr_has_call(expr->BinaryExpr.right);
-	case Ast_SelectorExpr:    return wb_expr_has_call(expr->SelectorExpr.expr);
-	case Ast_IndexExpr:       return wb_expr_has_call(expr->IndexExpr.expr) || wb_expr_has_call(expr->IndexExpr.index);
-	case Ast_SliceExpr:       return wb_expr_has_call(expr->SliceExpr.expr) || wb_expr_has_call(expr->SliceExpr.low) || wb_expr_has_call(expr->SliceExpr.high);
-	case Ast_DerefExpr:       return wb_expr_has_call(expr->DerefExpr.expr);
-	case Ast_TypeCast:        return wb_expr_has_call(expr->TypeCast.expr);
-	case Ast_AutoCast:        return wb_expr_has_call(expr->AutoCast.expr);
-	case Ast_TernaryIfExpr:   return wb_expr_has_call(expr->TernaryIfExpr.cond) || wb_expr_has_call(expr->TernaryIfExpr.x) || wb_expr_has_call(expr->TernaryIfExpr.y);
-	case Ast_TernaryWhenExpr: return wb_expr_has_call(expr->TernaryWhenExpr.x) || wb_expr_has_call(expr->TernaryWhenExpr.y);
-	case Ast_TypeAssertion:   return true;
-	case Ast_CompoundLit:
-		for (Ast *elem : expr->CompoundLit.elems) {
-			if (elem->kind == Ast_FieldValue) {
-				if (wb_expr_has_call(elem->FieldValue.value)) return true;
-			} else if (wb_expr_has_call(elem)) {
-				return true;
-			}
+	bool found = false;
+	wb_walk_ast(expr, [&](Ast *n) -> bool {
+		switch (n->kind) {
+		case Ast_CallExpr:
+		case Ast_ProcLit:
+		case Ast_OrElseExpr:
+		case Ast_OrReturnExpr:
+		case Ast_OrBranchExpr:
+		case Ast_TypeAssertion:
+			found = true;
+			break;
+		default:
+			break;
 		}
-		return false;
-	default:
-		return false;
-	}
+		return !found;
+	});
+	return found;
 }
 
 // True when the aggregate value of `expr` is known to live in storage nothing
@@ -223,11 +323,15 @@ gb_internal wbValue wb_emit_map_len(wbProcedure *p, wbValue m);
 gb_internal wbValue wb_emit_map_cap(wbProcedure *p, wbValue m);
 gb_internal u32     wb_map_info_addr(wbModule *m, Type *map_type);
 gb_internal u32     wb_map_cell_info_addr(wbModule *m, Type *type);
+gb_internal u32     wb_soa_field_sizes_addr(wbModule *m, Type *type);
 gb_internal wbProcedure *wb_equal_proc_for_type(wbModule *m, Type *type);
 gb_internal wbValue wb_emit_gen_call(wbProcedure *p, wbProcedure *callee, wbValue a, wbValue b);
 gb_internal wbValue wb_emit_aggregate_compare(wbProcedure *p, Ast *node, TokenKind op, wbValue left, wbValue right, Type *operand_type, Type *result_type);
 gb_internal wbValue wb_source_code_location(wbProcedure *p, String const &procedure, TokenPos const &pos);
 gb_internal wbValue wb_type_info(wbProcedure *p, Type *type);
+gb_internal void wb_apply_source_code_location_info(String *file, String *procedure, i32 *line, i32 *column);
+gb_internal u32 wb_source_code_location_addr(wbModule *m, String const &procedure, TokenPos const &pos);
+gb_internal void wb_set_file_line_col(wbProcedure *p, Array<wbValue> *args, TokenPos pos);
 gb_internal bool wb_is_int128(Type *t);
 gb_internal wbAddr wb_addr_deep_field(wbProcedure *p, Ast *expr, wbAddr addr, Type *type, Selection const &sel);
 gb_internal wbValue wb_emit_arith128(wbProcedure *p, Ast *node, TokenKind op, wbValue left, wbValue right, Type *operand_type, Type *result_type);
@@ -375,10 +479,7 @@ gb_internal void wb_emit_type_assertion_check(wbProcedure *p, wbValue ok, TokenP
 	}
 	auto args = array_make<wbValue>(temporary_allocator(), 0, 7);
 	array_add(&args, ok);
-	String file = get_file_path_string(pos.file_id);
-	array_add(&args, wb_const(p, nullptr, t_string, exact_value_string(file)));
-	array_add(&args, wb_value_const_int(t_i32, pos.line));
-	array_add(&args, wb_value_const_int(t_i32, pos.column));
+	wb_set_file_line_col(p, &args, pos);
 	if (!build_context.no_rtti) {
 		array_add(&args, from_id);
 		array_add(&args, to_id);
@@ -413,6 +514,7 @@ gb_internal wbValue wb_emit_union_cast(wbProcedure *p, Ast *node, wbValue value,
 	wbAddr res = wb_add_temp(p, tuple);
 	wb_addr_zero(p, res);
 	wbAddr value_addr = wb_value_to_addr(p, value);
+	Type *shim = type_info_variant_shim_type(src, dst);
 
 	wbValue cond = {};
 	if (is_type_union_maybe_pointer(src)) {
@@ -421,7 +523,7 @@ gb_internal wbValue wb_emit_union_cast(wbProcedure *p, Ast *node, wbValue value,
 		cond = wb_value_const_int(t_bool, 1);
 	} else {
 		wbValue tag = wb_emit_union_tag(p, node, value);
-		cond = wb_emit_arith(p, node, Token_CmpEq, tag, wb_const_union_tag(src, dst), tag.type, t_bool);
+		cond = wb_emit_arith(p, node, Token_CmpEq, tag, wb_const_union_tag(src, shim ? shim : dst), tag.type, t_bool);
 	}
 	if (cond.kind == wbValue_Invalid) {
 		return cond;
@@ -429,13 +531,19 @@ gb_internal wbValue wb_emit_union_cast(wbProcedure *p, Ast *node, wbValue value,
 	wb_push(p, cond);
 	wb_open_if(p);
 	wbAddr slot = wb_addr_field(res, 0);
-	wb_emit_copy(p, slot.index, slot.offset, value_addr.index, value_addr.offset, dst);
+	if (shim != nullptr) {
+		wbValue stored = wb_emit_load(p, value_addr.index, value_addr.offset, shim);
+		wbAddr pointee = wb_addr_from_pointer(p, stored, dst);
+		wb_emit_copy(p, slot.index, slot.offset, pointee.index, pointee.offset, dst);
+	} else {
+		wb_emit_copy(p, slot.index, slot.offset, value_addr.index, value_addr.offset, dst);
+	}
 	wb_addr_store(p, wb_addr_field(res, 1), wb_value_const_int(t_bool, 1));
 	wb_close(p);
 
 	if (!is_tuple) {
 		wbValue ok = wb_addr_load(p, wb_addr_field(res, 1));
-		wb_emit_type_assertion_check(p, ok, pos, wb_typeid(value.type), wb_typeid(dst), wb_addr_get_ptr(p, value_addr, t_rawptr));
+		wb_emit_type_assertion_check(p, ok, pos, wb_typeid(value.type), wb_typeid(shim ? shim : dst), wb_addr_get_ptr(p, value_addr, t_rawptr));
 		return wb_addr_load(p, wb_addr_field(res, 0));
 	}
 	return wb_value_memory(res.index, res.offset, tuple);
@@ -512,17 +620,27 @@ gb_internal wbValue wb_build_unary_and_type_assertion(wbProcedure *p, Ast *expr,
 	wbValue cond = {};
 	wbValue data_ptr = {};
 	wbValue from_id = {};
+	Type *to_type = type;
 	if (is_type_union(t)) {
 		Type *src = base_type(t);
+		Type *shim = type_info_variant_shim_type(src, type);
+		if (shim != nullptr) {
+			to_type = shim;
+		}
 		if (is_type_union_maybe_pointer(src)) {
 			cond = wb_emit_comp_against_nil(p, expr, value, true);
 		} else if (!wb_union_has_tag(src)) {
 			cond = wb_value_const_int(t_bool, 1);
 		} else {
 			wbValue tag = wb_emit_union_tag(p, expr, value);
-			cond = wb_emit_arith(p, expr, Token_CmpEq, tag, wb_const_union_tag(src, type), tag.type, t_bool);
+			cond = wb_emit_arith(p, expr, Token_CmpEq, tag, wb_const_union_tag(src, to_type), tag.type, t_bool);
 		}
-		data_ptr = wb_addr_get_ptr(p, addr, ptr_type);
+		if (shim != nullptr) {
+			data_ptr = wb_emit_load(p, addr.index, addr.offset, shim);
+			data_ptr.type = ptr_type;
+		} else {
+			data_ptr = wb_addr_get_ptr(p, addr, ptr_type);
+		}
 		from_id = wb_typeid(t);
 	} else if (is_type_any(t)) {
 		wbValue any_data = wb_addr_load(p, wb_addr_field(addr, 0));
@@ -530,14 +648,13 @@ gb_internal wbValue wb_build_unary_and_type_assertion(wbProcedure *p, Ast *expr,
 		cond = wb_emit_arith(p, expr, Token_CmpEq, from_id, wb_typeid(type), t_typeid, t_bool);
 		data_ptr = wb_emit_conv(p, any_data, ptr_type);
 	} else {
-		wb_unsupported_type(p, expr, et);
-		return wb_value_invalid();
+		return wb_unsupported_type(p, expr, et);
 	}
 	if (cond.kind == wbValue_Invalid || data_ptr.kind == wbValue_Invalid) {
 		return wb_value_invalid();
 	}
 	if (!is_tuple) {
-		wb_emit_type_assertion_check(p, cond, pos, from_id, wb_typeid(type), wb_emit_conv(p, data_ptr, t_rawptr));
+		wb_emit_type_assertion_check(p, cond, pos, from_id, wb_typeid(to_type), wb_emit_conv(p, data_ptr, t_rawptr));
 		return data_ptr;
 	}
 	// (ok ? ptr : nil, ok)
@@ -565,8 +682,7 @@ gb_internal wbValue wb_build_type_assertion(wbProcedure *p, Ast *expr) {
 	} else if (is_type_any(t)) {
 		return wb_emit_any_cast(p, expr, e, type, pos);
 	}
-	wb_unsupported_type(p, expr, e.type);
-	return wb_value_invalid();
+	return wb_unsupported_type(p, expr, e.type);
 }
 
 gb_internal wbValue wb_matrix_elem(wbProcedure *p, wbValue m, i64 row, i64 col);
@@ -621,6 +737,9 @@ gb_internal wbValue wb_emit_conv(wbProcedure *p, wbValue v, Type *dst) {
 	Type *src = v.type;
 	if (are_types_identical(src, dst)) {
 		return v;
+	}
+	if (is_type_soa_of_array(dst, src) || is_type_soa_of_array(src, dst)) {
+		return wb_emit_soa_array_conv(p, v, dst);
 	}
 
 	wbValType dvt = wb_valtype_of(dst);
@@ -715,8 +834,7 @@ gb_internal wbValue wb_emit_conv(wbProcedure *p, wbValue v, Type *dst) {
 
 	// f16 is held as raw bits; all conversions go through f32 using the runtime helpers
 	if (wb_is_f16(src) && !wb_is_f16(dst)) {
-		auto args = array_make<wbValue>(temporary_allocator(), 1);
-		args[0] = v;
+		auto args = wb_args({v});
 		args[0].type = t_u16;
 		wbValue f = wb_emit_runtime_call(p, "extendhfsf2", args);
 		f.type = t_f32;
@@ -724,8 +842,7 @@ gb_internal wbValue wb_emit_conv(wbProcedure *p, wbValue v, Type *dst) {
 	}
 	if (wb_is_f16(dst) && !wb_is_f16(src)) {
 		if (is_type_float(core_type(src)) && type_size_of(src) == 8 && !is_type_different_to_arch_endianness(src)) {
-			auto args = array_make<wbValue>(temporary_allocator(), 1);
-			args[0] = v;
+			auto args = wb_args({v});
 			args[0].type = t_f64;
 			wbValue h = wb_emit_runtime_call(p, "truncdfhf2", args);
 			h.type = dst;
@@ -735,22 +852,19 @@ gb_internal wbValue wb_emit_conv(wbProcedure *p, wbValue v, Type *dst) {
 		if (f.kind == wbValue_Invalid) {
 			return f;
 		}
-		auto args = array_make<wbValue>(temporary_allocator(), 1);
-		args[0] = f;
+		auto args = wb_args({f});
 		wbValue h = wb_emit_runtime_call(p, "truncsfhf2", args);
 		h.type = dst;
 		return h;
 	}
 	if (is_type_cstring(src) && is_type_string(dst) && !is_type_cstring(dst)) {
-		auto args = array_make<wbValue>(temporary_allocator(), 1);
-		args[0] = v;
+		auto args = wb_args({v});
 		wbValue str = wb_emit_runtime_call(p, "cstring_to_string", args);
 		str.type = dst;
 		return str;
 	}
 	if (is_type_cstring16(src) && is_type_string16(dst)) {
-		auto args = array_make<wbValue>(temporary_allocator(), 1);
-		args[0] = v;
+		auto args = wb_args({v});
 		wbValue str = wb_emit_runtime_call(p, "cstring16_to_string16", args);
 		str.type = dst;
 		return str;
@@ -822,15 +936,12 @@ gb_internal wbValue wb_emit_conv(wbProcedure *p, wbValue v, Type *dst) {
 
 	// 128-bit integers <-> floats go through the runtime's f64 helpers
 	if (wb_is_int128(src) && is_type_float(core_type(dst))) {
-		auto args = array_make<wbValue>(temporary_allocator(), 1);
-		args[0] = v;
+		auto args = wb_args({v});
 		wbValue f = wb_emit_runtime_call(p, is_type_unsigned(core_type(src)) ? "floattidf_unsigned" : "floattidf", args);
 		return wb_emit_conv(p, f, dst);
 	}
 	if (is_type_float(core_type(src)) && wb_is_int128(dst)) {
-		auto args = array_make<wbValue>(temporary_allocator(), 1);
-		args[0] = wb_emit_conv(p, v, t_f64);
-		wbValue i = wb_emit_runtime_call(p, is_type_unsigned(core_type(dst)) ? "fixunsdfti" : "fixdfti", args);
+		wbValue i = wb_emit_runtime_call(p, is_type_unsigned(core_type(dst)) ? "fixunsdfti" : "fixdfti", wb_args({wb_emit_conv(p, v, t_f64)}));
 		i.type = dst;
 		return i;
 	}
@@ -910,6 +1021,9 @@ gb_internal wbValue wb_emit_conv(wbProcedure *p, wbValue v, Type *dst) {
 		return v;
 	}
 	if (v.kind == wbValue_Const && src_int && dst_int) {
+		if (v.vt == wbValType_i32 && dvt == wbValType_i64 && !wb_type_is_signed(cs)) {
+			v.i = cast(i64)cast(u32)v.i;
+		}
 		v.type = dst;
 		v.vt = dvt;
 		i64 size = type_size_of(cd);
@@ -1092,6 +1206,9 @@ gb_internal wbAddr wb_addr_of_entity(wbProcedure *p, Entity *e, Ast *node) {
 			Selection sel = lookup_field(parent->type, entity_interned_name(e), false);
 			GB_ASSERT(sel.entity != nullptr);
 			wbAddr addr = {};
+			if ((sel.entity->flags & EntityFlag_SoaPtrField) != 0 && is_type_slice(e->type)) {
+				return wb_soa_column_of(p, node, wb_addr_resolve_map(p, parent_addr), parent->type, sel, e->type);
+			}
 			if (parent_addr.kind == wbAddr_SoaVariable) {
 				addr = wb_soa_field_addr(p, node, parent_addr, sel);
 			} else {
@@ -1123,10 +1240,15 @@ gb_internal wbAddr wb_addr_of_entity(wbProcedure *p, Entity *e, Ast *node) {
 gb_internal wbAddr wb_build_addr_selector(wbProcedure *p, Ast *expr) {
 	ast_node(se, SelectorExpr, expr);
 	wbAddr invalid = {};
+	if (se->is_soa_column) {
+		return wb_build_soa_column_addr(p, expr);
+	}
+	if (se->is_soa_split_view) {
+		return wb_build_soa_split_view_addr(p, expr);
+	}
 	Ast *sel_node = unparen_expr(se->selector);
 	if (sel_node->kind != Ast_Ident) {
-		wb_unsupported(p, expr, "selector expression");
-		return invalid;
+		return wb_unsupported_addr(p, expr, "selector expression");
 	}
 	TypeAndValue tav = type_and_value_of_expr(se->expr);
 	if (tav.mode == Addressing_Invalid) {
@@ -1134,8 +1256,7 @@ gb_internal wbAddr wb_build_addr_selector(wbProcedure *p, Ast *expr) {
 		return wb_build_addr(p, sel_node);
 	}
 	if (tav.mode == Addressing_Type) {
-		wb_unsupported(p, expr, "selector on a type");
-		return invalid;
+		return wb_unsupported_addr(p, expr, "selector on a type");
 	}
 	if (se->swizzle_count > 0) {
 		// v.xyz on an array (through a pointer as well)
@@ -1159,10 +1280,12 @@ gb_internal wbAddr wb_build_addr_selector(wbProcedure *p, Ast *expr) {
 			// v.xyzw.yx: compose the two selections
 			wbAddr composed = base;
 			composed.type = type_of_expr(expr);
-			composed.swizzle_count = se->swizzle_count;
+			u8 const *base_indices = wb_swizzle_indices(base);
+			u8 indices[4] = {};
 			for (u8 i = 0; i < se->swizzle_count; i++) {
-				composed.swizzle_indices[i] = base.swizzle_indices[(se->swizzle_indices >> (i*2)) & 3];
+				indices[i] = base_indices[(se->swizzle_indices >> (i*2)) & 3];
 			}
+			wb_swizzle_set(&composed, se->swizzle_count, indices);
 			return composed;
 		}
 		if (base.kind != wbAddr_Memory) {
@@ -1173,8 +1296,7 @@ gb_internal wbAddr wb_build_addr_selector(wbProcedure *p, Ast *expr) {
 		}
 		Type *array_type = base_type(type_deref(tav.type));
 		if (array_type->kind != Type_Array) {
-			wb_unsupported_type(p, expr, tav.type);
-			return invalid;
+			return wb_unsupported_type_addr(p, expr, tav.type);
 		}
 		wbAddr addr = base;
 		addr.kind = wbAddr_Swizzle;
@@ -1187,8 +1309,7 @@ gb_internal wbAddr wb_build_addr_selector(wbProcedure *p, Ast *expr) {
 	}
 	Selection sel = lookup_field(tav.type, sel_node->Ident.interned, false);
 	if (sel.entity == nullptr || sel.pseudo_field) {
-		wb_unsupported(p, expr, "selector kind");
-		return invalid;
+		return wb_unsupported_addr(p, expr, "selector kind");
 	}
 	if (sel.is_bit_field) {
 		// `bf.x`: the last selection index is a field of a bit_field
@@ -1201,8 +1322,7 @@ gb_internal wbAddr wb_build_addr_selector(wbProcedure *p, Ast *expr) {
 		Type *bf_type = tav.type;
 		if (addr.kind == wbAddr_SoaVariable) {
 			if (sub_sel.index.count == 0) {
-				wb_unsupported(p, expr, "bit_field #soa element");
-				return invalid;
+				return wb_unsupported_addr(p, expr, "bit_field #soa element");
 			}
 			addr = wb_soa_field_addr(p, expr, addr, sub_sel);
 			if (addr.kind == wbAddr_Invalid) {
@@ -1222,8 +1342,7 @@ gb_internal wbAddr wb_build_addr_selector(wbProcedure *p, Ast *expr) {
 			addr = wb_addr_from_pointer(p, ptr, bf_type);
 		}
 		if (addr.kind != wbAddr_Memory && addr.kind != wbAddr_Local) {
-			wb_unsupported(p, expr, "bit_field access");
-			return invalid;
+			return wb_unsupported_addr(p, expr, "bit_field access");
 		}
 		bf_type = base_type(bf_type);
 		GB_ASSERT(bf_type->kind == Type_BitField);
@@ -1248,9 +1367,9 @@ gb_internal wbAddr wb_build_addr_selector(wbProcedure *p, Ast *expr) {
 	}
 	if (addr.kind == wbAddr_Swizzle && sel.index.count == 1) {
 		Type *elem = base_type(addr.type)->Array.elem;
-		u8 k = addr.swizzle_indices[sel.index[0]];
+		u8 k = wb_swizzle_indices(addr)[sel.index[0]];
 		if (addr.soa_type != nullptr) {
-			addr = wb_soa_field_elem_addr(p, wb_soa_container(addr), wb_value_const_int(t_int, k), addr.soa_index);
+			addr = wb_soa_field_elem_addr(p, wb_soa_container(addr), wb_value_const_int(t_int, addr.soa_column + k), addr.soa_index);
 		} else {
 			addr = wb_addr_memory(addr.index, addr.offset + cast(i32)(k*type_size_of(elem)), elem);
 		}
@@ -1295,8 +1414,7 @@ gb_internal wbAddr wb_addr_deep_field(wbProcedure *p, Ast *expr, wbAddr addr, Ty
 			}
 		}
 		if (addr.kind != wbAddr_Memory) {
-			wb_unsupported(p, expr, "field of a register value (internal error)");
-			return invalid;
+			return wb_unsupported_addr(p, expr, "field of a register value (internal error)");
 		}
 		Type *bt = base_type(type);
 		if (bt->kind == Type_Struct && bt->Struct.is_raw_union) {
@@ -1329,8 +1447,7 @@ gb_internal wbAddr wb_addr_deep_field(wbProcedure *p, Ast *expr, wbAddr addr, Ty
 			bt = base_type(t_raw_map);
 			break;
 		default:
-			wb_unsupported_type(p, expr, type);
-			return invalid;
+			return wb_unsupported_type_addr(p, expr, type);
 		}
 		Type *ft = nullptr;
 		i64 offset = type_offset_of(bt, index, &ft);
@@ -1339,8 +1456,7 @@ gb_internal wbAddr wb_addr_deep_field(wbProcedure *p, Ast *expr, wbAddr addr, Ty
 			ft = bt->Array.elem;
 		}
 		if (ft == nullptr) {
-			wb_unsupported(p, expr, "field selection");
-			return invalid;
+			return wb_unsupported_addr(p, expr, "field selection");
 		}
 		addr = wb_addr_offset(addr, offset, ft);
 		type = ft;
@@ -1360,25 +1476,10 @@ gb_internal bool wb_bounds_check_disabled(wbProcedure *p) {
 
 gb_internal void wb_set_file_line_col(wbProcedure *p, Array<wbValue> *args, TokenPos pos) {
 	String file = get_file_path_string(pos.file_id);
+	String procedure = {};
 	i32 line    = pos.line;
 	i32 col     = pos.column;
-	switch (build_context.source_code_location_info) {
-	case SourceCodeLocationInfo_Normal:
-		break;
-	case SourceCodeLocationInfo_Obfuscated:
-		file = obfuscate_string(file, "F");
-		line = obfuscate_i32(line);
-		col  = obfuscate_i32(col);
-		break;
-	case SourceCodeLocationInfo_Filename:
-		file = last_path_element(file);
-		break;
-	case SourceCodeLocationInfo_None:
-		file = str_lit("");
-		line = 0;
-		col  = 0;
-		break;
-	}
+	wb_apply_source_code_location_info(&file, &procedure, &line, &col);
 	array_add(args, wb_const(p, nullptr, t_string, exact_value_string(file)));
 	array_add(args, wb_value_const_int(t_i32, line));
 	array_add(args, wb_value_const_int(t_i32, col));
@@ -1632,8 +1733,7 @@ gb_internal wbAddr wb_build_addr_index(wbProcedure *p, Ast *expr) {
 	if (is_type_soa_struct(bt)) {
 		// soa[i]
 		if (base.kind != wbAddr_Memory) {
-			wb_unsupported(p, expr, "#soa container access");
-			return invalid;
+			return wb_unsupported_addr(p, expr, "#soa container access");
 		}
 		return wb_addr_soa_variable(base, index, ie->index);
 	}
@@ -1707,8 +1807,7 @@ gb_internal wbAddr wb_build_addr_index(wbProcedure *p, Ast *expr) {
 	default:
 		break;
 	}
-	wb_unsupported_type(p, expr, base_t);
-	return invalid;
+	return wb_unsupported_type_addr(p, expr, base_t);
 }
 
 gb_internal wbAddr wb_build_addr_internal(wbProcedure *p, Ast *expr);
@@ -1741,8 +1840,7 @@ gb_internal wbAddr wb_build_addr_internal(wbProcedure *p, Ast *expr) {
 		}
 		Entity *e = entity_of_node(expr);
 		if (e == nullptr) {
-			wb_unsupported(p, expr, "identifier");
-			return invalid;
+			return wb_unsupported_addr(p, expr, "identifier");
 		}
 		return wb_addr_of_entity(p, e, expr);
 	case_end;
@@ -1751,8 +1849,7 @@ gb_internal wbAddr wb_build_addr_internal(wbProcedure *p, Ast *expr) {
 		if (im->kind == Token_context) {
 			return wb_context_addr(p);
 		}
-		wb_unsupported(p, expr, "implicit value");
-		return invalid;
+		return wb_unsupported_addr(p, expr, "implicit value");
 	case_end;
 
 	case_ast_node(se, SelectorExpr, expr);
@@ -1779,18 +1876,28 @@ gb_internal wbAddr wb_build_addr_internal(wbProcedure *p, Ast *expr) {
 	case_ast_node(ce, CallExpr, expr);
 		TypeAndValue tav = type_and_value_of_expr(expr);
 		isize index_count = ce->args.count-1;
-		if (ce->proc->tav.mode == Addressing_Builtin && is_type_array(tav.type) && index_count >= 1 && index_count <= 4) {
+		if (ce->proc->tav.mode == Addressing_Builtin && is_type_array(tav.type) && index_count >= 1 && index_count <= 255) {
 			Entity *e = entity_of_node(ce->proc);
 			if (e != nullptr && e->kind == Entity_Builtin && cast(BuiltinProcId)e->Builtin.id == BuiltinProc_swizzle) {
-				u8 indices[4] = {};
+				u8 *indices = gb_alloc_array(temporary_allocator(), u8, gb_max(index_count, 4));
 				for (isize i = 0; i < index_count; i++) {
 					indices[i] = cast(u8)exact_value_to_i64(ce->args[i+1]->tav.value());
 				}
 				wbAddr base = wb_build_addr(p, ce->args[0]);
-				if (base.kind == wbAddr_SoaVariable) {
+				if (base.kind == wbAddr_SoaVariable && index_count <= 4) {
 					return wb_soa_swizzle_addr(p, base, tav.type, cast(u8)index_count, indices);
 				}
-				if (base.kind == wbAddr_Swizzle) {
+				if (base.kind == wbAddr_Swizzle && base.soa_type == nullptr) {
+					u8 const *base_indices = wb_swizzle_indices(base);
+					for (isize i = 0; i < index_count; i++) {
+						indices[i] = base_indices[indices[i]];
+					}
+					wbAddr composed = base;
+					composed.type = tav.type;
+					wb_swizzle_set(&composed, index_count, indices);
+					return composed;
+				}
+				if (base.kind == wbAddr_Swizzle && index_count <= 4) {
 					wbAddr composed = base;
 					composed.type = tav.type;
 					composed.swizzle_count = cast(u8)index_count;
@@ -1809,10 +1916,7 @@ gb_internal wbAddr wb_build_addr_internal(wbProcedure *p, Ast *expr) {
 				wbAddr addr = base;
 				addr.kind = wbAddr_Swizzle;
 				addr.type = tav.type;
-				addr.swizzle_count = cast(u8)index_count;
-				for (isize i = 0; i < index_count; i++) {
-					addr.swizzle_indices[i] = indices[i];
-				}
+				wb_swizzle_set(&addr, index_count, indices);
 				return addr;
 			}
 		}
@@ -2014,7 +2118,7 @@ gb_internal void wb_build_compound_lit(wbProcedure *p, Ast *expr, wbAddr dst) {
 	switch (bt->kind) {
 	case Type_Struct: {
 		if (is_type_soa_struct(bt)) {
-			wb_build_compound_lit_array_elems(p, expr, cl->elems, dst, bt->Struct.soa_elem);
+			wb_build_soa_compound_lit(p, expr, dst);
 			return;
 		}
 		i64 field_index = 0;
@@ -2111,12 +2215,7 @@ gb_internal void wb_build_compound_lit(wbProcedure *p, Ast *expr, wbAddr dst) {
 		wbValue align = wb_value_const_int(t_int, type_align_of(et));
 		i64 count = gb_max(cl->max_count, cast(i64)cl->elems.count);
 		{
-			auto args = array_make<wbValue>(temporary_allocator(), 5);
-			args[0] = wb_addr_get_ptr(p, dst, t_rawptr);
-			args[1] = size;
-			args[2] = align;
-			args[3] = wb_value_const_int(t_int, count);
-			args[4] = wb_source_code_location(p, proc_name, pos);
+			auto args = wb_args({wb_addr_get_ptr(p, dst, t_rawptr), size, align, wb_value_const_int(t_int, count), wb_source_code_location(p, proc_name, pos)});
 			wb_emit_runtime_call(p, "__dynamic_array_reserve", args);
 		}
 
@@ -2125,13 +2224,7 @@ gb_internal void wb_build_compound_lit(wbProcedure *p, Ast *expr, wbAddr dst) {
 		wb_build_compound_lit_array_elems(p, expr, cl->elems, items, et);
 
 		{
-			auto args = array_make<wbValue>(temporary_allocator(), 6);
-			args[0] = wb_addr_get_ptr(p, dst, t_rawptr);
-			args[1] = size;
-			args[2] = align;
-			args[3] = wb_addr_get_ptr(p, items, t_rawptr);
-			args[4] = wb_value_const_int(t_int, count);
-			args[5] = wb_source_code_location(p, proc_name, pos);
+			auto args = wb_args({wb_addr_get_ptr(p, dst, t_rawptr), size, align, wb_addr_get_ptr(p, items, t_rawptr), wb_value_const_int(t_int, count), wb_source_code_location(p, proc_name, pos)});
 			wb_emit_runtime_call(p, "__dynamic_array_append", args);
 		}
 		return;
@@ -2139,12 +2232,7 @@ gb_internal void wb_build_compound_lit(wbProcedure *p, Ast *expr, wbAddr dst) {
 	case Type_Map: {
 		// reserve, then insert each element
 		String proc_name = p->entity != nullptr ? p->entity->token.string : p->name;
-		auto args = array_make<wbValue>(temporary_allocator(), 4);
-		args[0] = wb_addr_get_ptr(p, dst, t_raw_map_ptr);
-		args[1] = wb_value_const_int(t_map_info_ptr, wb_map_info_addr(p->module, bt));
-		args[2] = wb_value_const_int(t_uint, cl->elems.count);
-		args[3] = wb_source_code_location(p, proc_name, ast_token(expr).pos);
-		wb_emit_runtime_call(p, "__dynamic_map_reserve", args);
+		wb_emit_runtime_call(p, "__dynamic_map_reserve", wb_args({wb_addr_get_ptr(p, dst, t_raw_map_ptr), wb_value_const_int(t_map_info_ptr, wb_map_info_addr(p->module, bt)), wb_value_const_int(t_uint, cl->elems.count), wb_source_code_location(p, proc_name, ast_token(expr).pos)}));
 		for (Ast *elem : cl->elems) {
 			if (elem->kind != Ast_FieldValue) {
 				wb_unsupported(p, elem, "map literal element");
@@ -2213,7 +2301,7 @@ gb_internal void wb_build_compound_lit(wbProcedure *p, Ast *expr, wbAddr dst) {
 			return;
 		}
 		u32 res = wb_add_local(p, vt);
-		if (vt == wbValType_i64) wb_i64_const(p, 0); else wb_i32_const(p, 0);
+		wb_int_const(p, vt, 0);
 		wb_local_set(p, res);
 		for (Ast *elem : cl->elems) {
 			GB_ASSERT(elem->kind != Ast_FieldValue);
@@ -2221,27 +2309,15 @@ gb_internal void wb_build_compound_lit(wbProcedure *p, Ast *expr, wbAddr dst) {
 			if (e.kind == wbValue_Invalid) {
 				return;
 			}
-			if (vt == wbValType_i64) {
-				wb_i64_const(p, 1);
-				wb_push(p, e);
-				if (bt->BitSet.lower != 0) {
-					wb_i64_const(p, bt->BitSet.lower);
-					wb_op(p, wbOp_i64_sub);
-				}
-				wb_op(p, wbOp_i64_shl);
-				wb_local_get(p, res);
-				wb_op(p, wbOp_i64_or);
-			} else {
-				wb_i32_const(p, 1);
-				wb_push(p, e);
-				if (bt->BitSet.lower != 0) {
-					wb_i32_const(p, cast(i32)bt->BitSet.lower);
-					wb_op(p, wbOp_i32_sub);
-				}
-				wb_op(p, wbOp_i32_shl);
-				wb_local_get(p, res);
-				wb_op(p, wbOp_i32_or);
+			wb_int_const(p, vt, 1);
+			wb_push(p, e);
+			if (bt->BitSet.lower != 0) {
+				wb_int_const(p, vt, bt->BitSet.lower);
+				wb_int_op(p, vt, wbOp_i32_sub);
 			}
+			wb_int_op(p, vt, wbOp_i32_shl);
+			wb_local_get(p, res);
+			wb_int_op(p, vt, wbOp_i32_or);
 			wb_local_set(p, res);
 		}
 		wb_emit_store(p, dst.index, dst.offset, wb_emit_from_platform_endian(p, wb_value_local(res, vt, it), set_type), set_type);
@@ -2295,8 +2371,7 @@ gb_internal wbValue wb_build_unary_expr(wbProcedure *p, Ast *expr) {
 		if (ue->op.kind == Token_Xor) {
 			return wb_emit_arith_bit_set_wide(p, expr, Token_AndNot, wb_const(p, expr, type, exact_bit_set_all_set_mask(type)), x, type, type);
 		}
-		wb_unsupported(p, expr, "bit_set unary operator");
-		return wb_value_invalid();
+		return wb_unsupported(p, expr, "bit_set unary operator");
 	}
 	if (wb_is_int128(type)) {
 		// -x == 0 - x, ~x == x ~ -1; a bit_set complements as mask &~ x so stray bits are cleared
@@ -2317,8 +2392,7 @@ gb_internal wbValue wb_build_unary_expr(wbProcedure *p, Ast *expr) {
 			return wb_emit_arith128(p, expr, Token_Xor, x, wb_const(p, expr, type, all), type, type);
 		default: break;
 		}
-		wb_unsupported(p, expr, "128-bit unary operator");
-		return wb_value_invalid();
+		return wb_unsupported(p, expr, "128-bit unary operator");
 	}
 	if ((is_type_complex(type) || is_type_quaternion(type)) && ue->op.kind != Token_Add) {
 		// negate every component
@@ -2356,12 +2430,10 @@ gb_internal wbValue wb_build_unary_expr(wbProcedure *p, Ast *expr) {
 		case Token_Xor: return wb_emit_arith(p, expr, Token_Xor, x, wb_const(p, expr, elem, exact_value_i64(-1)), type, type);
 		default: break;
 		}
-		wb_unsupported(p, expr, "array unary operator");
-		return wb_value_invalid();
+		return wb_unsupported(p, expr, "array unary operator");
 	}
 	if (vt == wbValType_Invalid) {
-		wb_unsupported_type(p, expr, type);
-		return wb_value_invalid();
+		return wb_unsupported_type(p, expr, type);
 	}
 	wbValue x = wb_build_expr(p, ue->expr);
 	x = wb_emit_conv(p, x, type);
@@ -2382,8 +2454,8 @@ gb_internal wbValue wb_build_unary_expr(wbProcedure *p, Ast *expr) {
 			return wb_pop_to_local(p, vt, type);
 		}
 		switch (vt) {
-		case wbValType_i32: wb_i32_const(p, 0); wb_push(p, x); wb_op(p, wbOp_i32_sub); wb_emit_normalize(p, type); break;
-		case wbValType_i64: wb_i64_const(p, 0); wb_push(p, x); wb_op(p, wbOp_i64_sub); break;
+		case wbValType_i32:
+		case wbValType_i64: wb_int_const(p, vt, 0); wb_push(p, x); wb_int_op(p, vt, wbOp_i32_sub); wb_emit_normalize(p, type); break;
 		case wbValType_f32: wb_push(p, x); wb_op(p, wbOp_f32_neg); break;
 		case wbValType_f64: wb_push(p, x); wb_op(p, wbOp_f64_neg); break;
 		default: break;
@@ -2391,7 +2463,7 @@ gb_internal wbValue wb_build_unary_expr(wbProcedure *p, Ast *expr) {
 		return wb_pop_to_local(p, vt, type);
 	case Token_Not:
 		wb_push(p, x);
-		wb_op(p, vt == wbValType_i64 ? wbOp_i64_eqz : wbOp_i32_eqz);
+		wb_int_op(p, vt, wbOp_i32_eqz);
 		if (vt == wbValType_i64) {
 			wb_op(p, wbOp_i64_extend_i32_u);
 		}
@@ -2402,25 +2474,19 @@ gb_internal wbValue wb_build_unary_expr(wbProcedure *p, Ast *expr) {
 			// complement within the set's valid element range
 			ExactValue mask = exact_bit_set_all_set_mask(type);
 			GB_ASSERT(mask.kind == ExactValue_Integer);
-			if (vt == wbValType_i64) {
-				wb_i64_const(p, -1); wb_op(p, wbOp_i64_xor);
-				wb_i64_const(p, cast(i64)wb_big_int_bits(&mask.value_integer)); wb_op(p, wbOp_i64_and);
-			} else {
-				wb_i32_const(p, -1); wb_op(p, wbOp_i32_xor);
-				wb_i32_const(p, cast(i32)wb_big_int_bits(&mask.value_integer)); wb_op(p, wbOp_i32_and);
-				wb_emit_normalize(p, type);
-			}
-		} else if (vt == wbValType_i64) {
-			wb_i64_const(p, -1); wb_op(p, wbOp_i64_xor);
+			wb_int_const(p, vt, -1);
+			wb_int_op(p, vt, wbOp_i32_xor);
+			wb_int_const(p, vt, cast(i64)wb_big_int_bits(&mask.value_integer));
+			wb_int_op(p, vt, wbOp_i32_and);
 		} else {
-			wb_i32_const(p, -1); wb_op(p, wbOp_i32_xor);
-			wb_emit_normalize(p, type);
+			wb_int_const(p, vt, -1);
+			wb_int_op(p, vt, wbOp_i32_xor);
 		}
+		wb_emit_normalize(p, type);
 		return wb_pop_to_local(p, vt, type);
 	}
 
-	wb_unsupported(p, expr, "unary operator");
-	return wb_value_invalid();
+	return wb_unsupported(p, expr, "unary operator");
 }
 
 // Emits the wasm opcode for a binary arithmetic/comparison operator whose
@@ -2429,45 +2495,43 @@ gb_internal bool wb_emit_binary_op(wbProcedure *p, TokenKind op, wbValType vt, b
 	bool is_float = vt == wbValType_f32 || vt == wbValType_f64;
 	bool is_64    = vt == wbValType_i64 || vt == wbValType_f64;
 
-	#define WB_INT_OP(op32, op64)   do { wb_op(p, is_64 ? op64 : op32); return true; } while (0)
-	#define WB_FLOAT_OP(op32, op64) do { wb_op(p, is_64 ? op64 : op32); return true; } while (0)
+	#define WB_OP(op32, op64) do { wb_op(p, is_64 ? op64 : op32); return true; } while (0)
 
 	if (is_float) {
 		switch (op) {
-		case Token_Add:   WB_FLOAT_OP(wbOp_f32_add, wbOp_f64_add);
-		case Token_Sub:   WB_FLOAT_OP(wbOp_f32_sub, wbOp_f64_sub);
-		case Token_Mul:   WB_FLOAT_OP(wbOp_f32_mul, wbOp_f64_mul);
-		case Token_Quo:   WB_FLOAT_OP(wbOp_f32_div, wbOp_f64_div);
-		case Token_CmpEq: WB_FLOAT_OP(wbOp_f32_eq,  wbOp_f64_eq);
-		case Token_NotEq: WB_FLOAT_OP(wbOp_f32_ne,  wbOp_f64_ne);
-		case Token_Lt:    WB_FLOAT_OP(wbOp_f32_lt,  wbOp_f64_lt);
-		case Token_Gt:    WB_FLOAT_OP(wbOp_f32_gt,  wbOp_f64_gt);
-		case Token_LtEq:  WB_FLOAT_OP(wbOp_f32_le,  wbOp_f64_le);
-		case Token_GtEq:  WB_FLOAT_OP(wbOp_f32_ge,  wbOp_f64_ge);
+		case Token_Add:   WB_OP(wbOp_f32_add, wbOp_f64_add);
+		case Token_Sub:   WB_OP(wbOp_f32_sub, wbOp_f64_sub);
+		case Token_Mul:   WB_OP(wbOp_f32_mul, wbOp_f64_mul);
+		case Token_Quo:   WB_OP(wbOp_f32_div, wbOp_f64_div);
+		case Token_CmpEq: WB_OP(wbOp_f32_eq,  wbOp_f64_eq);
+		case Token_NotEq: WB_OP(wbOp_f32_ne,  wbOp_f64_ne);
+		case Token_Lt:    WB_OP(wbOp_f32_lt,  wbOp_f64_lt);
+		case Token_Gt:    WB_OP(wbOp_f32_gt,  wbOp_f64_gt);
+		case Token_LtEq:  WB_OP(wbOp_f32_le,  wbOp_f64_le);
+		case Token_GtEq:  WB_OP(wbOp_f32_ge,  wbOp_f64_ge);
 		default: break;
 		}
 		return false;
 	}
 
 	switch (op) {
-	case Token_Add:    WB_INT_OP(wbOp_i32_add, wbOp_i64_add);
-	case Token_Sub:    WB_INT_OP(wbOp_i32_sub, wbOp_i64_sub);
-	case Token_Mul:    WB_INT_OP(wbOp_i32_mul, wbOp_i64_mul);
-	case Token_Quo:    if (is_signed) WB_INT_OP(wbOp_i32_div_s, wbOp_i64_div_s); else WB_INT_OP(wbOp_i32_div_u, wbOp_i64_div_u);
-	case Token_Mod:    if (is_signed) WB_INT_OP(wbOp_i32_rem_s, wbOp_i64_rem_s); else WB_INT_OP(wbOp_i32_rem_u, wbOp_i64_rem_u);
-	case Token_And:    WB_INT_OP(wbOp_i32_and, wbOp_i64_and);
-	case Token_Or:     WB_INT_OP(wbOp_i32_or,  wbOp_i64_or);
-	case Token_Xor:    WB_INT_OP(wbOp_i32_xor, wbOp_i64_xor);
-	case Token_CmpEq:  WB_INT_OP(wbOp_i32_eq,  wbOp_i64_eq);
-	case Token_NotEq:  WB_INT_OP(wbOp_i32_ne,  wbOp_i64_ne);
-	case Token_Lt:     if (is_signed) WB_INT_OP(wbOp_i32_lt_s, wbOp_i64_lt_s); else WB_INT_OP(wbOp_i32_lt_u, wbOp_i64_lt_u);
-	case Token_Gt:     if (is_signed) WB_INT_OP(wbOp_i32_gt_s, wbOp_i64_gt_s); else WB_INT_OP(wbOp_i32_gt_u, wbOp_i64_gt_u);
-	case Token_LtEq:   if (is_signed) WB_INT_OP(wbOp_i32_le_s, wbOp_i64_le_s); else WB_INT_OP(wbOp_i32_le_u, wbOp_i64_le_u);
-	case Token_GtEq:   if (is_signed) WB_INT_OP(wbOp_i32_ge_s, wbOp_i64_ge_s); else WB_INT_OP(wbOp_i32_ge_u, wbOp_i64_ge_u);
+	case Token_Add:    WB_OP(wbOp_i32_add, wbOp_i64_add);
+	case Token_Sub:    WB_OP(wbOp_i32_sub, wbOp_i64_sub);
+	case Token_Mul:    WB_OP(wbOp_i32_mul, wbOp_i64_mul);
+	case Token_Quo:    if (is_signed) WB_OP(wbOp_i32_div_s, wbOp_i64_div_s); else WB_OP(wbOp_i32_div_u, wbOp_i64_div_u);
+	case Token_Mod:    if (is_signed) WB_OP(wbOp_i32_rem_s, wbOp_i64_rem_s); else WB_OP(wbOp_i32_rem_u, wbOp_i64_rem_u);
+	case Token_And:    WB_OP(wbOp_i32_and, wbOp_i64_and);
+	case Token_Or:     WB_OP(wbOp_i32_or,  wbOp_i64_or);
+	case Token_Xor:    WB_OP(wbOp_i32_xor, wbOp_i64_xor);
+	case Token_CmpEq:  WB_OP(wbOp_i32_eq,  wbOp_i64_eq);
+	case Token_NotEq:  WB_OP(wbOp_i32_ne,  wbOp_i64_ne);
+	case Token_Lt:     if (is_signed) WB_OP(wbOp_i32_lt_s, wbOp_i64_lt_s); else WB_OP(wbOp_i32_lt_u, wbOp_i64_lt_u);
+	case Token_Gt:     if (is_signed) WB_OP(wbOp_i32_gt_s, wbOp_i64_gt_s); else WB_OP(wbOp_i32_gt_u, wbOp_i64_gt_u);
+	case Token_LtEq:   if (is_signed) WB_OP(wbOp_i32_le_s, wbOp_i64_le_s); else WB_OP(wbOp_i32_le_u, wbOp_i64_le_u);
+	case Token_GtEq:   if (is_signed) WB_OP(wbOp_i32_ge_s, wbOp_i64_ge_s); else WB_OP(wbOp_i32_ge_u, wbOp_i64_ge_u);
 	default: break;
 	}
-	#undef WB_INT_OP
-	#undef WB_FLOAT_OP
+	#undef WB_OP
 	return false;
 }
 
@@ -2738,8 +2802,7 @@ gb_internal wbValue wb_emit_arith128(wbProcedure *p, Ast *node, TokenKind op, wb
 		break;
 	}
 	default:
-		wb_unsupported(p, node, "128-bit integer operator");
-		return wb_value_invalid();
+		return wb_unsupported(p, node, "128-bit integer operator");
 	}
 	return wb_value_memory(res.index, res.offset, result_type);
 }
@@ -2850,10 +2913,7 @@ gb_internal wbValue wb_emit_arith_complex(wbProcedure *p, Ast *node, TokenKind o
 		switch (fs) { case 2: name = "mul_quaternion64"; break; case 4: name = "mul_quaternion128"; break; case 8: name = "mul_quaternion256"; break; }
 	}
 	if (name != nullptr) {
-		auto args = array_make<wbValue>(temporary_allocator(), 2);
-		args[0] = left;
-		args[1] = right;
-		wbValue res = wb_emit_runtime_call(p, name, args);
+		wbValue res = wb_emit_runtime_call(p, name, wb_args({left, right}));
 		res.type = type;
 		return res;
 	}
@@ -2887,8 +2947,7 @@ gb_internal wbValue wb_emit_arith_complex(wbProcedure *p, Ast *node, TokenKind o
 		break;
 	}
 	default:
-		wb_unsupported(p, node, "complex operator");
-		return wb_value_invalid();
+		return wb_unsupported(p, node, "complex operator");
 	}
 	wbAddr res = wb_add_temp(p, type);
 	for (i64 i = 0; i < n; i++) {
@@ -3050,9 +3109,9 @@ gb_internal wbValue wb_emit_arith_bit_set_wide(wbProcedure *p, Ast *node, TokenK
 	i64 cs = type_size_of(ct);
 	bool is_64 = cs == 8;
 	wbValType vt = is_64 ? wbValType_i64 : wbValType_i32;
-	wbOp op_and = is_64 ? wbOp_i64_and : wbOp_i32_and;
-	wbOp op_or  = is_64 ? wbOp_i64_or  : wbOp_i32_or;
-	wbOp op_xor = is_64 ? wbOp_i64_xor : wbOp_i32_xor;
+	wbOp op_and = wb_int_opcode(vt, wbOp_i32_and);
+	wbOp op_or  = wb_int_opcode(vt, wbOp_i32_or);
+	wbOp op_xor = wb_int_opcode(vt, wbOp_i32_xor);
 
 	switch (op) {
 	case Token_And:
@@ -3072,7 +3131,7 @@ gb_internal wbValue wb_emit_arith_bit_set_wide(wbProcedure *p, Ast *node, TokenK
 			wb_push(p, l);
 			wb_push(p, r);
 			if (op == Token_AndNot) {
-				if (is_64) wb_i64_const(p, -1); else wb_i32_const(p, -1);
+				wb_int_const(p, vt, -1);
 				wb_op(p, op_xor);
 			}
 			wb_op(p, wop);
@@ -3093,9 +3152,9 @@ gb_internal wbValue wb_emit_arith_bit_set_wide(wbProcedure *p, Ast *node, TokenK
 		wbAddr ya = swap ? la : ra;
 		u32 acc = wb_add_local(p, vt);
 		u32 ne = wb_add_local(p, vt);
-		if (is_64) wb_i64_const(p, 0); else wb_i32_const(p, 0);
+		wb_int_const(p, vt, 0);
 		wb_local_set(p, acc);
-		if (is_64) wb_i64_const(p, 0); else wb_i32_const(p, 0);
+		wb_int_const(p, vt, 0);
 		wb_local_set(p, ne);
 		for (i64 off = 0; off < size; off += cs) {
 			wbValue x = wb_emit_load(p, xa.index, xa.offset + cast(i32)off, ct);
@@ -3106,7 +3165,7 @@ gb_internal wbValue wb_emit_arith_bit_set_wide(wbProcedure *p, Ast *node, TokenK
 			if (is_eq) {
 				wb_op(p, op_xor);
 			} else {
-				if (is_64) wb_i64_const(p, -1); else wb_i32_const(p, -1);
+				wb_int_const(p, vt, -1);
 				wb_op(p, op_xor);
 				wb_op(p, op_and);
 			}
@@ -3122,13 +3181,13 @@ gb_internal wbValue wb_emit_arith_bit_set_wide(wbProcedure *p, Ast *node, TokenK
 			}
 		}
 		wb_local_get(p, acc);
-		wb_op(p, is_64 ? wbOp_i64_eqz : wbOp_i32_eqz);
+		wb_int_op(p, vt, wbOp_i32_eqz);
 		if (op == Token_NotEq) {
 			wb_op(p, wbOp_i32_eqz);
 		}
 		if (strict) {
 			wb_local_get(p, ne);
-			wb_op(p, is_64 ? wbOp_i64_eqz : wbOp_i32_eqz);
+			wb_int_op(p, vt, wbOp_i32_eqz);
 			wb_op(p, wbOp_i32_eqz);
 			wb_op(p, wbOp_i32_and);
 		}
@@ -3137,8 +3196,7 @@ gb_internal wbValue wb_emit_arith_bit_set_wide(wbProcedure *p, Ast *node, TokenK
 	default:
 		break;
 	}
-	wb_unsupported(p, node, "bit_set operator");
-	return wb_value_invalid();
+	return wb_unsupported(p, node, "bit_set operator");
 }
 
 gb_internal wbValue wb_emit_arith(wbProcedure *p, Ast *node, TokenKind op, wbValue left, wbValue right, Type *operand_type, Type *result_type) {
@@ -3226,8 +3284,7 @@ gb_internal wbValue wb_emit_arith(wbProcedure *p, Ast *node, TokenKind op, wbVal
 	wbValType vt = wb_valtype_of(operand_type);
 	wbValType rvt = wb_valtype_of(result_type);
 	if (vt == wbValType_Invalid || rvt == wbValType_Invalid) {
-		wb_unsupported_type(p, node, operand_type);
-		return wb_value_invalid();
+		return wb_unsupported_type(p, node, operand_type);
 	}
 	bool is_signed = wb_type_is_signed(operand_type);
 
@@ -3252,13 +3309,13 @@ gb_internal wbValue wb_emit_arith(wbProcedure *p, Ast *node, TokenKind op, wbVal
 			bool lt = op == Token_Lt || op == Token_LtEq;
 			wb_push(p, left);
 			wb_push(p, right);
-			wb_op(p, vt == wbValType_i64 ? wbOp_i64_and : wbOp_i32_and);
+			wb_int_op(p, vt, wbOp_i32_and);
 			wb_push(p, lt ? left : right);
-			wb_op(p, vt == wbValType_i64 ? wbOp_i64_eq : wbOp_i32_eq);
+			wb_int_op(p, vt, wbOp_i32_eq);
 			if (op == Token_Lt || op == Token_Gt) {
 				wb_push(p, left);
 				wb_push(p, right);
-				wb_op(p, vt == wbValType_i64 ? wbOp_i64_ne : wbOp_i32_ne);
+				wb_int_op(p, vt, wbOp_i32_ne);
 				wb_op(p, wbOp_i32_and);
 			}
 			if (rvt == wbValType_i64) {
@@ -3277,31 +3334,31 @@ gb_internal wbValue wb_emit_arith(wbProcedure *p, Ast *node, TokenKind op, wbVal
 		if (!is_signed || (vt != wbValType_i32 && vt != wbValType_i64) || (size != 4 && size != 8)) {
 			break;
 		}
-		bool is_64 = vt == wbValType_i64;
 		if (right.kind == wbValue_Const) {
 			if (right.i != -1) {
 				break;
 			}
-			if (is_64) wb_i64_const(p, 0); else wb_i32_const(p, 0);
+			wb_int_const(p, vt, 0);
 			wb_push(p, left);
-			wb_op(p, is_64 ? wbOp_i64_sub : wbOp_i32_sub);
+			wb_int_op(p, vt, wbOp_i32_sub);
 			return wb_pop_to_local(p, rvt, result_type);
 		}
 		wbValue a = wb_value_to_local(p, left);
 		wbValue b = wb_value_to_local(p, right);
 		wb_push(p, b);
-		if (is_64) { wb_i64_const(p, -1); wb_op(p, wbOp_i64_eq); } else { wb_i32_const(p, -1); wb_op(p, wbOp_i32_eq); }
+		wb_int_const(p, vt, -1);
+		wb_int_op(p, vt, wbOp_i32_eq);
 		wbValue m1 = wb_pop_to_local(p, wbValType_i32, t_bool);
 		wb_push(p, a);
-		if (is_64) wb_i64_const(p, 1); else wb_i32_const(p, 1);
+		wb_int_const(p, vt, 1);
 		wb_push(p, b);
 		wb_push(p, m1);
 		wb_op(p, wbOp_select);
-		wb_op(p, is_64 ? wbOp_i64_div_s : wbOp_i32_div_s);
+		wb_int_op(p, vt, wbOp_i32_div_s);
 		wbValue q = wb_pop_to_local(p, vt, operand_type);
-		if (is_64) wb_i64_const(p, 0); else wb_i32_const(p, 0);
+		wb_int_const(p, vt, 0);
 		wb_push(p, q);
-		wb_op(p, is_64 ? wbOp_i64_sub : wbOp_i32_sub);
+		wb_int_op(p, vt, wbOp_i32_sub);
 		wb_push(p, q);
 		wb_push(p, m1);
 		wb_op(p, wbOp_select);
@@ -3311,9 +3368,9 @@ gb_internal wbValue wb_emit_arith(wbProcedure *p, Ast *node, TokenKind op, wbVal
 	case Token_NotEq:
 		if (is_type_boolean(core_type(operand_type)) && (vt == wbValType_i32 || vt == wbValType_i64)) {
 			wb_push(p, left);
-			wb_op(p, vt == wbValType_i64 ? wbOp_i64_eqz : wbOp_i32_eqz);
+			wb_int_op(p, vt, wbOp_i32_eqz);
 			wb_push(p, right);
-			wb_op(p, vt == wbValType_i64 ? wbOp_i64_eqz : wbOp_i32_eqz);
+			wb_int_op(p, vt, wbOp_i32_eqz);
 			wb_op(p, op == Token_CmpEq ? wbOp_i32_eq : wbOp_i32_ne);
 			if (rvt == wbValType_i64) {
 				wb_op(p, wbOp_i64_extend_i32_u);
@@ -3325,16 +3382,14 @@ gb_internal wbValue wb_emit_arith(wbProcedure *p, Ast *node, TokenKind op, wbVal
 		// a &~ b == a & ~b
 		wb_push(p, left);
 		if (right.kind == wbValue_Const) {
-			if (vt == wbValType_i64) { wb_i64_const(p, ~right.i); wb_op(p, wbOp_i64_and); }
-			else                     { wb_i32_const(p, ~cast(i32)right.i); wb_op(p, wbOp_i32_and); }
+			wb_int_const(p, vt, ~right.i);
+			wb_int_op(p, vt, wbOp_i32_and);
 			return wb_pop_to_local(p, rvt, result_type);
 		}
 		wb_push(p, right);
-		if (vt == wbValType_i64) {
-			wb_i64_const(p, -1); wb_op(p, wbOp_i64_xor); wb_op(p, wbOp_i64_and);
-		} else {
-			wb_i32_const(p, -1); wb_op(p, wbOp_i32_xor); wb_op(p, wbOp_i32_and);
-		}
+		wb_int_const(p, vt, -1);
+		wb_int_op(p, vt, wbOp_i32_xor);
+		wb_int_op(p, vt, wbOp_i32_and);
 		return wb_pop_to_local(p, rvt, result_type);
 
 	case Token_Shl:
@@ -3360,18 +3415,14 @@ gb_internal wbValue wb_emit_arith(wbProcedure *p, Ast *node, TokenKind op, wbVal
 		wb_push(p, left);
 		if (const_in_range) {
 			// in-range constant shift: no saturation needed
-			if (vt == wbValType_i64) wb_i64_const(p, amount.i); else wb_i32_const(p, cast(i32)amount.i);
+			wb_int_const(p, vt, amount.i);
 		} else {
 			wb_push(p, amount);
 			if (amount.vt == wbValType_i64 && vt == wbValType_i32) {
 				wb_op(p, wbOp_i32_wrap_i64);
 			}
 		}
-		if (vt == wbValType_i64) {
-			if (op == Token_Shl) wb_op(p, wbOp_i64_shl); else wb_op(p, is_signed ? wbOp_i64_shr_s : wbOp_i64_shr_u);
-		} else {
-			if (op == Token_Shl) wb_op(p, wbOp_i32_shl); else wb_op(p, is_signed ? wbOp_i32_shr_s : wbOp_i32_shr_u);
-		}
+		wb_int_op(p, vt, op == Token_Shl ? wbOp_i32_shl : is_signed ? wbOp_i32_shr_s : wbOp_i32_shr_u);
 		if (const_in_range) {
 			wb_emit_normalize(p, result_type);
 			wb_local_set(p, res);
@@ -3381,14 +3432,14 @@ gb_internal wbValue wb_emit_arith(wbProcedure *p, Ast *node, TokenKind op, wbVal
 		if (op == Token_Shr && is_signed) {
 			// arithmetic shift by (bits-1) gives 0 or -1
 			wb_push(p, left);
-			if (vt == wbValType_i64) { wb_i64_const(p, bits-1); wb_op(p, wbOp_i64_shr_s); }
-			else                     { wb_i32_const(p, cast(i32)bits-1); wb_op(p, wbOp_i32_shr_s); }
+			wb_int_const(p, vt, bits-1);
+			wb_int_op(p, vt, wbOp_i32_shr_s);
 		} else {
-			if (vt == wbValType_i64) wb_i64_const(p, 0); else wb_i32_const(p, 0);
+			wb_int_const(p, vt, 0);
 		}
 		wb_push(p, amount);
-		if (amount.vt == wbValType_i64) { wb_i64_const(p, bits); wb_op(p, wbOp_i64_lt_u); }
-		else                            { wb_i32_const(p, cast(i32)bits); wb_op(p, wbOp_i32_lt_u); }
+		wb_int_const(p, amount.vt, bits);
+		wb_int_op(p, amount.vt, wbOp_i32_lt_u);
 		wb_op(p, wbOp_select);
 		wb_emit_normalize(p, result_type);
 		wb_local_set(p, res);
@@ -3401,27 +3452,27 @@ gb_internal wbValue wb_emit_arith(wbProcedure *p, Ast *node, TokenKind op, wbVal
 		// as -1); the remainder is corrected by b only when its sign differs
 		// from b's, and then |r| < |b| keeps r + b in range.
 		if (vt == wbValType_f32 || vt == wbValType_f64) {
-			wb_unsupported(p, node, "floating point '%%'");
-			return wb_value_invalid();
+			return wb_unsupported(p, node, "floating point '%%'");
 		}
 		if (!is_signed) {
 			return wb_emit_arith(p, node, Token_Mod, left, right, operand_type, result_type);
 		}
-		bool is_64 = vt == wbValType_i64;
 		wbValue b = wb_value_to_local(p, right);
-		wb_push(p, left); wb_push(p, b); wb_op(p, is_64 ? wbOp_i64_rem_s : wbOp_i32_rem_s);
+		wb_push(p, left); wb_push(p, b); wb_int_op(p, vt, wbOp_i32_rem_s);
 		wbValue r = wb_pop_to_local(p, vt, operand_type);
 		// r + (r != 0 && (r ^ b) < 0 ? b : 0)
 		wb_push(p, r);
 		wb_push(p, b);
-		if (is_64) wb_i64_const(p, 0); else wb_i32_const(p, 0);
+		wb_int_const(p, vt, 0);
 		wb_push(p, r);
-		if (is_64) { wb_i64_const(p, 0); wb_op(p, wbOp_i64_ne); } else { wb_i32_const(p, 0); wb_op(p, wbOp_i32_ne); }
-		wb_push(p, r); wb_push(p, b); wb_op(p, is_64 ? wbOp_i64_xor : wbOp_i32_xor);
-		if (is_64) { wb_i64_const(p, 0); wb_op(p, wbOp_i64_lt_s); } else { wb_i32_const(p, 0); wb_op(p, wbOp_i32_lt_s); }
+		wb_int_const(p, vt, 0);
+		wb_int_op(p, vt, wbOp_i32_ne);
+		wb_push(p, r); wb_push(p, b); wb_int_op(p, vt, wbOp_i32_xor);
+		wb_int_const(p, vt, 0);
+		wb_int_op(p, vt, wbOp_i32_lt_s);
 		wb_op(p, wbOp_i32_and);
 		wb_op(p, wbOp_select);
-		wb_op(p, is_64 ? wbOp_i64_add : wbOp_i32_add);
+		wb_int_op(p, vt, wbOp_i32_add);
 		wb_emit_normalize(p, result_type);
 		return wb_pop_to_local(p, rvt, result_type);
 	}
@@ -3432,8 +3483,7 @@ gb_internal wbValue wb_emit_arith(wbProcedure *p, Ast *node, TokenKind op, wbVal
 	wb_push(p, left);
 	wb_push(p, right);
 	if (!wb_emit_binary_op(p, op, vt, is_signed)) {
-		wb_unsupported(p, node, "binary operator");
-		return wb_value_invalid();
+		return wb_unsupported(p, node, "binary operator");
 	}
 	if (wb_is_comparison(op)) {
 		// comparisons always produce an i32
@@ -3468,7 +3518,7 @@ gb_internal wbValue wb_emit_comp_against_nil(wbProcedure *p, Ast *node, wbValue 
 	if (v.kind != wbValue_Memory) {
 		// scalars (pointers, procedures, enums, typeid, ...) are nil when zero
 		wb_push(p, v);
-		wb_op(p, v.vt == wbValType_i64 ? wbOp_i64_eqz : wbOp_i32_eqz);
+		wb_int_op(p, v.vt, wbOp_i32_eqz);
 		if (is_not_eq) {
 			wb_op(p, wbOp_i32_eqz);
 		}
@@ -3494,15 +3544,14 @@ gb_internal wbValue wb_emit_comp_against_nil(wbProcedure *p, Ast *node, wbValue 
 			wb_push(p, data);
 			wb_op(p, wbOp_i32_eqz);
 			wb_push(p, id);
-			wb_op(p, id.vt == wbValType_i64 ? wbOp_i64_eqz : wbOp_i32_eqz);
+			wb_int_op(p, id.vt, wbOp_i32_eqz);
 			wb_op(p, wbOp_i32_or);
 			if (is_not_eq) {
 				wb_op(p, wbOp_i32_eqz);
 			}
 			return wb_pop_to_local(p, wbValType_i32, t_bool);
 		}
-		wb_unsupported(p, node, "nil comparison");
-		return wb_value_invalid();
+		return wb_unsupported(p, node, "nil comparison");
 	case Type_Union:
 		if (type_size_of(bt) == 0) {
 			return wb_value_const_int(t_bool, is_not_eq ? 0 : 1);
@@ -3517,12 +3566,11 @@ gb_internal wbValue wb_emit_comp_against_nil(wbProcedure *p, Ast *node, wbValue 
 		// the data pointer of the raw map
 		break;
 	default:
-		wb_unsupported(p, node, "nil comparison");
-		return wb_value_invalid();
+		return wb_unsupported(p, node, "nil comparison");
 	}
 	wbValue word = wb_emit_load(p, v.index, v.offset + offset, word_type);
 	wb_push(p, word);
-	wb_op(p, word.vt == wbValType_i64 ? wbOp_i64_eqz : wbOp_i32_eqz);
+	wb_int_op(p, word.vt, wbOp_i32_eqz);
 	if (is_not_eq) {
 		wb_op(p, wbOp_i32_eqz);
 	}
@@ -3610,8 +3658,7 @@ gb_internal wbValue wb_emit_aggregate_compare(wbProcedure *p, Ast *node, TokenKi
 		res.type = result_type;
 		return res;
 	}
-	wb_unsupported(p, node, "comparison of non-scalar values");
-	return wb_value_invalid();
+	return wb_unsupported(p, node, "comparison of non-scalar values");
 }
 
 // Comparison of two built values of any type
@@ -3667,14 +3714,12 @@ gb_internal wbValue wb_build_in_expr(wbProcedure *p, Ast *expr) {
 		return res;
 	}
 	if (rt->kind != Type_BitSet) {
-		wb_unsupported(p, expr, "'in' operator on non bit_set");
-		return wb_value_invalid();
+		return wb_unsupported(p, expr, "'in' operator on non bit_set");
 	}
 	Type *it = bit_set_to_int(rt);
 	if (is_type_array(it)) {
 		if (wb_bit_set_is_foreign_endian_array(rt)) {
-			wb_unsupported_type(p, expr, rt);
-			return wb_value_invalid();
+			return wb_unsupported_type(p, expr, rt);
 		}
 		if (!wb_is_scalar(rt)) {
 			right = wb_value_copy(p, right);
@@ -3737,8 +3782,7 @@ gb_internal wbValue wb_build_in_expr(wbProcedure *p, Ast *expr) {
 		return wb_pop_to_local(p, wbValType_i32, result_type);
 	}
 	if (vt == wbValType_Invalid) {
-		wb_unsupported_type(p, expr, rt);
-		return wb_value_invalid();
+		return wb_unsupported_type(p, expr, rt);
 	}
 	wbValue elem = wb_emit_conv(p, wb_emit_conv(p, wb_build_expr(p, be->left), rt->BitSet.elem), it);
 	if (elem.kind == wbValue_Invalid) {
@@ -3746,23 +3790,13 @@ gb_internal wbValue wb_build_in_expr(wbProcedure *p, Ast *expr) {
 	}
 	right.type = it;
 	wb_push(p, right);
-	if (vt == wbValType_i64) {
-		wb_i64_const(p, 1);
-		wb_push(p, elem);
-		wb_i64_const(p, rt->BitSet.lower);
-		wb_op(p, wbOp_i64_sub);
-		wb_op(p, wbOp_i64_shl);
-		wb_op(p, wbOp_i64_and);
-		wb_op(p, wbOp_i64_eqz);
-	} else {
-		wb_i32_const(p, 1);
-		wb_push(p, elem);
-		wb_i32_const(p, cast(i32)rt->BitSet.lower);
-		wb_op(p, wbOp_i32_sub);
-		wb_op(p, wbOp_i32_shl);
-		wb_op(p, wbOp_i32_and);
-		wb_op(p, wbOp_i32_eqz);
-	}
+	wb_int_const(p, vt, 1);
+	wb_push(p, elem);
+	wb_int_const(p, vt, rt->BitSet.lower);
+	wb_int_op(p, vt, wbOp_i32_sub);
+	wb_int_op(p, vt, wbOp_i32_shl);
+	wb_int_op(p, vt, wbOp_i32_and);
+	wb_int_op(p, vt, wbOp_i32_eqz);
 	if (be->op.kind == Token_in) {
 		wb_op(p, wbOp_i32_eqz);
 	}
@@ -3773,8 +3807,7 @@ gb_internal wbValue wb_build_in_expr(wbProcedure *p, Ast *expr) {
 gb_internal wbValue wb_emit_logical_binary(wbProcedure *p, Ast *expr, TokenKind op, Ast *left_expr, Ast *right_expr, Type *type) {
 	wbValType vt = wb_valtype_of(type);
 	if (vt == wbValType_Invalid) {
-		wb_unsupported_type(p, expr, type);
-		return wb_value_invalid();
+		return wb_unsupported_type(p, expr, type);
 	}
 	u32 res = wb_add_local(p, vt);
 	wbValue left = wb_emit_conv(p, wb_build_expr(p, left_expr), type);
@@ -3924,8 +3957,7 @@ gb_internal wbValue wb_build_llvm_intrinsic_call(wbProcedure *p, Ast *expr, wbPr
 
 	Type *ft = result_type;
 	if (ft == nullptr || !is_type_float(ft) || param_count == 0 || ce->args.count != param_count) {
-		wb_unsupported(p, expr, "LLVM intrinsic");
-		return wb_value_invalid();
+		return wb_unsupported(p, expr, "LLVM intrinsic");
 	}
 	Type *ct = wb_is_f16(ft) ? t_f32 : ft;
 	wbValType vt = wb_valtype_of(ct);
@@ -3987,8 +4019,7 @@ gb_internal wbValue wb_build_llvm_intrinsic_call(wbProcedure *p, Ast *expr, wbPr
 			}
 		}
 		if (!known) {
-			wb_unsupported(p, expr, "LLVM intrinsic");
-			return wb_value_invalid();
+			return wb_unsupported(p, expr, "LLVM intrinsic");
 		}
 		gbString import_name = gb_string_make_length(temporary_allocator(), op.text, op.len);
 		if (!f64) {
@@ -4005,24 +4036,8 @@ gb_internal wbValue wb_build_llvm_intrinsic_call(wbProcedure *p, Ast *expr, wbPr
 }
 
 gb_internal wbValue wb_source_code_location(wbProcedure *p, String const &procedure, TokenPos const &pos) {
-	Type *type = t_source_code_location;
-	Type *bt = base_type(type);
-	i64 size = type_size_of(type);
-	u8 *bytes = gb_alloc_array(temporary_allocator(), u8, size);
-	gb_zero_size(bytes, size);
-
-	String file = get_file_path_string(pos.file_id);
-	Type *ft = nullptr;
-	i64 offset = 0;
-	offset = type_offset_of(bt, 0, &ft); wb_write_const_data(p->module, ft, exact_value_string(file), bytes + offset);
-	offset = type_offset_of(bt, 1, &ft); wb_write_const_data(p->module, ft, exact_value_i64(pos.line), bytes + offset);
-	offset = type_offset_of(bt, 2, &ft); wb_write_const_data(p->module, ft, exact_value_i64(pos.column), bytes + offset);
-	offset = type_offset_of(bt, 3, &ft); wb_write_const_data(p->module, ft, exact_value_string(procedure), bytes + offset);
-
-	u32 addr = wb_data_alloc(p->module, size, type_align_of(type));
-	wb_data_write(p->module, addr, bytes, size);
-	wb_const_data_register(p->module, addr, size);
-	return wb_value_memory(WB_NO_LOCAL, cast(i32)addr, type);
+	u32 addr = wb_source_code_location_addr(p->module, procedure, pos);
+	return wb_value_memory(WB_NO_LOCAL, cast(i32)addr, t_source_code_location);
 }
 
 gb_internal wbValue wb_build_param_value(wbProcedure *p, Ast *call, Type *param_type, ParameterValue const &pv) {
@@ -4086,13 +4101,12 @@ gb_internal wbValue wb_build_param_value(wbProcedure *p, Ast *call, Type *param_
 			}
 			GB_ASSERT(target_expr != nullptr);
 		}
-		gbString str = expr_to_string(target_expr, temporary_allocator());
+		gbString str = expr_to_string_exact(target_expr, temporary_allocator());
 		String text = copy_string(permanent_allocator(), make_string_c(str));
 		return wb_emit_conv(p, wb_const(p, call, t_string, exact_value_string(text)), param_type);
 	}
 	default:
-		wb_unsupported(p, call, "default parameter value kind");
-		return wb_value_invalid();
+		return wb_unsupported(p, call, "default parameter value kind");
 	}
 }
 
@@ -4291,9 +4305,7 @@ gb_internal wbValue wb_build_builtin_call_internal(wbProcedure *p, Ast *expr, Bu
 		}
 		if (is_type_cstring(at) || is_type_cstring16(at)) {
 			// NUL terminated: counted by the runtime
-			auto cargs = array_make<wbValue>(temporary_allocator(), 1);
-			cargs[0] = s;
-			return wb_emit_runtime_call(p, is_type_cstring(at) ? "cstring_len" : "cstring16_len", cargs);
+			return wb_emit_runtime_call(p, is_type_cstring(at) ? "cstring_len" : "cstring16_len", wb_args({s}));
 		}
 		if (s.kind == wbValue_Local) {
 			// pointer to slice/array (auto dereference)
@@ -4350,6 +4362,8 @@ gb_internal wbValue wb_build_builtin_call_internal(wbProcedure *p, Ast *expr, Bu
 		return wb_value_const_int(type, wb_map_info_addr(p->module, args[0]->tav.type));
 	case BuiltinProc_type_map_cell_info:
 		return wb_value_const_int(type, wb_map_cell_info_addr(p->module, args[0]->tav.type));
+	case BuiltinProc_type_soa_field_sizes:
+		return wb_value_const_int(type, wb_soa_field_sizes_addr(p->module, args[0]->tav.type));
 	case BuiltinProc_raw_data: {
 		Type *at = base_type(type_of_expr(args[0]));
 		if (at->kind == Type_Slice || is_type_string(at) || at->kind == Type_DynamicArray) {
@@ -4386,6 +4400,19 @@ gb_internal wbValue wb_build_builtin_call_internal(wbProcedure *p, Ast *expr, Bu
 			if (wb_expr_has_call(args[i])) acc = wb_value_fresh(p, acc);
 			wbValue x = wb_emit_conv(p, wb_build_expr(p, args[i]), type);
 			if (acc.kind == wbValue_Invalid || x.kind == wbValue_Invalid) return wb_value_invalid();
+			if (wb_is_int128(type)) {
+				acc = wb_value_fresh(p, acc);
+				x = wb_value_fresh(p, x);
+				wbValue keep = wb_emit_arith128(p, expr, id == BuiltinProc_min ? Token_Lt : Token_Gt, acc, x, type, t_bool);
+				wbAddr res = wb_add_temp(p, type);
+				wb_addr_store(p, res, x);
+				wb_push(p, keep);
+				wb_open_if(p);
+				wb_addr_store(p, res, acc);
+				wb_close(p);
+				acc = wb_addr_load(p, res);
+				continue;
+			}
 			if (vt == wbValType_f32 || vt == wbValType_f64) {
 				wb_push(p, acc); wb_push(p, x);
 				if (id == BuiltinProc_min) wb_op(p, vt == wbValType_f32 ? wbOp_f32_min : wbOp_f64_min);
@@ -4411,9 +4438,7 @@ gb_internal wbValue wb_build_builtin_call_internal(wbProcedure *p, Ast *expr, Bu
 			case 16: name = is_type_quaternion(at) ? "abs_quaternion128" : "abs_complex128"; break;
 			case 32: name = "abs_quaternion256"; break;
 			}
-			auto cargs = array_make<wbValue>(temporary_allocator(), 1);
-			cargs[0] = wb_emit_conv(p, wb_build_expr(p, args[0]), at);
-			return wb_emit_conv(p, wb_emit_runtime_call(p, name, cargs), type);
+			return wb_emit_conv(p, wb_emit_runtime_call(p, name, wb_args({wb_emit_conv(p, wb_build_expr(p, args[0]), at)})), type);
 		}
 		// An endian-specific scalar is computed in its platform type and put
 		// back afterwards, as arithmetic on one is: its local holds the bytes
@@ -4448,11 +4473,13 @@ gb_internal wbValue wb_build_builtin_call_internal(wbProcedure *p, Ast *expr, Bu
 			// select(x, -x, x >= 0)
 			x = wb_value_to_local(p, x);
 			wb_push(p, x);
-			if (vt == wbValType_i64) { wb_i64_const(p, 0); wb_push(p, x); wb_op(p, wbOp_i64_sub); }
-			else                     { wb_i32_const(p, 0); wb_push(p, x); wb_op(p, wbOp_i32_sub); wb_emit_normalize(p, type); }
+			wb_int_const(p, vt, 0);
 			wb_push(p, x);
-			if (vt == wbValType_i64) { wb_i64_const(p, 0); wb_op(p, wbOp_i64_ge_s); }
-			else                     { wb_i32_const(p, 0); wb_op(p, wbOp_i32_ge_s); }
+			wb_int_op(p, vt, wbOp_i32_sub);
+			wb_emit_normalize(p, type);
+			wb_push(p, x);
+			wb_int_const(p, vt, 0);
+			wb_int_op(p, vt, wbOp_i32_ge_s);
 			wb_op(p, wbOp_select);
 		} else {
 			return wb_emit_conv(p, x, result_type);
@@ -4603,8 +4630,7 @@ gb_internal wbValue wb_build_builtin_call_internal(wbProcedure *p, Ast *expr, Bu
 		}
 		wbValType evt = wb_valtype_of(et);
 		if (evt != wbValType_i32 && evt != wbValType_i64) {
-			wb_unsupported_type(p, expr, et);
-			return wb_value_invalid();
+			return wb_unsupported_type(p, expr, et);
 		}
 		bool is_signed = wb_type_is_signed(et);
 		i64 bits = 8*type_size_of(et);
@@ -4617,9 +4643,9 @@ gb_internal wbValue wb_build_builtin_call_internal(wbProcedure *p, Ast *expr, Bu
 
 		wbOp op = wbOp_i32_add;
 		switch (id) {
-		case BuiltinProc_overflow_add: op = evt == wbValType_i64 ? wbOp_i64_add : wbOp_i32_add; break;
-		case BuiltinProc_overflow_sub: op = evt == wbValType_i64 ? wbOp_i64_sub : wbOp_i32_sub; break;
-		case BuiltinProc_overflow_mul: op = evt == wbValType_i64 ? wbOp_i64_mul : wbOp_i32_mul; break;
+		case BuiltinProc_overflow_add: op = wb_int_opcode(evt, wbOp_i32_add); break;
+		case BuiltinProc_overflow_sub: op = wb_int_opcode(evt, wbOp_i32_sub); break;
+		case BuiltinProc_overflow_mul: op = wb_int_opcode(evt, wbOp_i32_mul); break;
 		}
 
 		wbAddr res = wb_add_temp(p, tuple);
@@ -4683,9 +4709,9 @@ gb_internal wbValue wb_build_builtin_call_internal(wbProcedure *p, Ast *expr, Bu
 			wb_local_set(p, r);
 			if (is_signed) {
 				// add: overflow if a and b have the same sign and r differs; sub: a and b differ and r differs from a
-				wbOp xor_op = evt == wbValType_i64 ? wbOp_i64_xor : wbOp_i32_xor;
-				wbOp and_op = evt == wbValType_i64 ? wbOp_i64_and : wbOp_i32_and;
-				wbOp lt_op  = evt == wbValType_i64 ? wbOp_i64_lt_s : wbOp_i32_lt_s;
+				wbOp xor_op = wb_int_opcode(evt, wbOp_i32_xor);
+				wbOp and_op = wb_int_opcode(evt, wbOp_i32_and);
+				wbOp lt_op  = wb_int_opcode(evt, wbOp_i32_lt_s);
 				wb_push(p, a); wb_local_get(p, r); wb_op(p, xor_op);
 				if (is_add) {
 					wb_push(p, b); wb_local_get(p, r); wb_op(p, xor_op);
@@ -4693,10 +4719,10 @@ gb_internal wbValue wb_build_builtin_call_internal(wbProcedure *p, Ast *expr, Bu
 					wb_push(p, a); wb_push(p, b); wb_op(p, xor_op);
 				}
 				wb_op(p, and_op);
-				if (evt == wbValType_i64) wb_i64_const(p, 0); else wb_i32_const(p, 0);
+				wb_int_const(p, evt, 0);
 				wb_op(p, lt_op);
 			} else {
-				wbOp lt_op = evt == wbValType_i64 ? wbOp_i64_lt_u : wbOp_i32_lt_u;
+				wbOp lt_op = wb_int_opcode(evt, wbOp_i32_lt_u);
 				if (is_add) {
 					wb_local_get(p, r); wb_push(p, a); wb_op(p, lt_op); // r < a
 				} else {
@@ -4760,6 +4786,12 @@ gb_internal wbValue wb_build_builtin_call_internal(wbProcedure *p, Ast *expr, Bu
 	case BuiltinProc_debug_trap:
 	case BuiltinProc_unreachable:
 		wb_op(p, wbOp_unreachable);
+		return wb_value_invalid();
+	case BuiltinProc_prefetch_read_instruction:
+	case BuiltinProc_prefetch_read_data:
+	case BuiltinProc_prefetch_write_instruction:
+	case BuiltinProc_prefetch_write_data:
+		wb_build_expr(p, args[0]);
 		return wb_value_invalid();
 	case BuiltinProc_wasm_memory_grow: {
 		wbValue delta = wb_emit_conv(p, wb_build_expr(p, args[1]), t_int);
@@ -4847,7 +4879,7 @@ gb_internal wbValue wb_build_builtin_call_internal(wbProcedure *p, Ast *expr, Bu
 			}
 		}
 		switch (id) {
-		case BuiltinProc_count_ones:           wb_op(p, vt == wbValType_i64 ? wbOp_i64_popcnt : wbOp_i32_popcnt); break;
+		case BuiltinProc_count_ones:           wb_int_op(p, vt, wbOp_i32_popcnt); break;
 		case BuiltinProc_count_trailing_zeros: wb_op(p, vt == wbValType_i64 ? wbOp_i64_ctz    : wbOp_i32_ctz);    break;
 		default:                               wb_op(p, vt == wbValType_i64 ? wbOp_i64_clz    : wbOp_i32_clz);    break;
 		}
@@ -4922,8 +4954,7 @@ gb_internal wbValue wb_build_builtin_call_internal(wbProcedure *p, Ast *expr, Bu
 		wbAddr *found = e != nullptr ? map_get(&p->variables, e) : nullptr;
 		if (list.kind == wbValue_Invalid) return wb_value_invalid();
 		if (found == nullptr || found->kind != wbAddr_Memory) {
-			wb_unsupported(p, expr, "c_va_start outside of a C variadic procedure");
-			return wb_value_invalid();
+			return wb_unsupported(p, expr, "c_va_start outside of a C variadic procedure");
 		}
 		wbValue buffer = wb_addr_get_ptr(p, *found, t_rawptr);
 		wb_addr_store(p, wb_addr_from_pointer(p, list, t_rawptr), buffer);
@@ -4949,8 +4980,7 @@ gb_internal wbValue wb_build_builtin_call_internal(wbProcedure *p, Ast *expr, Bu
 		}
 		Type *promoted = c_vararg_promote_type(arg_type);
 		if (!wb_abi_is_basic(promoted)) {
-			wb_unsupported(p, expr, "aggregate C variadic argument");
-			return wb_value_invalid();
+			return wb_unsupported(p, expr, "aggregate C variadic argument");
 		}
 		wbValue list = wb_build_expr(p, args[0]);
 		if (list.kind == wbValue_Invalid) return wb_value_invalid();
@@ -4997,8 +5027,104 @@ gb_internal wbValue wb_build_builtin_call_internal(wbProcedure *p, Ast *expr, Bu
 		return wb_emit_conv(p, wb_emit_load(p, addr.index, addr.offset + cast(i32)(index*type_size_of(ft)), ft), type);
 	}
 
+	case BuiltinProc_fixed_point_mul:
+	case BuiltinProc_fixed_point_div:
+	case BuiltinProc_fixed_point_mul_sat:
+	case BuiltinProc_fixed_point_div_sat: {
+		Type *platform_type = integer_endian_type_to_platform_type(type);
+		bool is_signed = !is_type_unsigned(platform_type);
+		bool is_sat = id == BuiltinProc_fixed_point_mul_sat || id == BuiltinProc_fixed_point_div_sat;
+		bool is_div = id == BuiltinProc_fixed_point_div || id == BuiltinProc_fixed_point_div_sat;
+		i64 bits = 8*type_size_of(platform_type);
+		Type *wide = nullptr;
+		if (bits <= 32) {
+			wide = is_signed ? t_i64 : t_u64;
+		} else if (bits == 64) {
+			wide = is_signed ? t_i128 : t_u128;
+		} else {
+			break;
+		}
+		wbValue x = wb_emit_conv(p, wb_build_expr(p, args[0]), platform_type);
+		if (wb_expr_has_call(args[1])) {
+			x = wb_value_fresh(p, x);
+		}
+		wbValue y = wb_emit_conv(p, wb_build_expr(p, args[1]), platform_type);
+		if (x.kind == wbValue_Invalid || y.kind == wbValue_Invalid) {
+			return wb_value_invalid();
+		}
+		x = wb_emit_conv(p, wb_value_to_local(p, x), wide);
+		y = wb_emit_conv(p, wb_value_to_local(p, y), wide);
+		if (x.kind == wbValue_Invalid || y.kind == wbValue_Invalid) {
+			return wb_value_invalid();
+		}
+		x = wb_value_fresh(p, x);
+		y = wb_value_fresh(p, y);
+		wbValue shift = wb_value_const_int(t_uint, exact_value_to_i64(type_and_value_of_expr(args[2]).value));
+		wbValue zero = wb_const(p, expr, wide, exact_value_i64(0));
+		wbValue q = {};
+		if (!is_div) {
+			wbValue m = wb_emit_arith(p, expr, Token_Mul, x, y, wide, wide);
+			q = wb_emit_arith(p, expr, Token_Shr, m, shift, wide, wide);
+		} else {
+			wbValue n = wb_value_fresh(p, wb_emit_arith(p, expr, Token_Shl, x, shift, wide, wide));
+			q = wb_emit_arith(p, expr, Token_Quo, n, y, wide, wide);
+			if (is_signed) {
+				q = wb_value_fresh(p, q);
+				wbValue r = wb_value_fresh(p, wb_emit_arith(p, expr, Token_Mod, n, y, wide, wide));
+				wbValue inexact = wb_emit_arith(p, expr, Token_NotEq, r, zero, wide, t_bool);
+				wbValue differ = wb_emit_arith(p, expr, Token_Lt, wb_emit_arith(p, expr, Token_Xor, r, y, wide, wide), zero, wide, t_bool);
+				wbAddr down = wb_add_temp(p, wide);
+				wb_addr_store(p, down, q);
+				wb_push(p, inexact);
+				wb_push(p, differ);
+				wb_op(p, wbOp_i32_and);
+				wb_open_if(p);
+				wb_addr_store(p, down, wb_emit_arith(p, expr, Token_Sub, q, wb_const(p, expr, wide, exact_value_i64(1)), wide, wide));
+				wb_close(p);
+				q = wb_addr_load(p, down);
+			}
+		}
+		if (q.kind == wbValue_Invalid) {
+			return q;
+		}
+		if (is_sat) {
+			wbAddr res = wb_add_temp(p, wide);
+			wb_addr_store(p, res, q);
+			q = wb_value_fresh(p, q);
+			u64 hi_value = ~cast(u64)0;
+			if (is_signed) {
+				hi_value = (cast(u64)1 << (bits-1)) - 1;
+			} else if (bits < 64) {
+				hi_value = (cast(u64)1 << bits) - 1;
+			}
+			wbValue hi = wb_value_fresh(p, wb_const(p, expr, wide, exact_value_u64(hi_value)));
+			wb_push(p, wb_emit_arith(p, expr, Token_Gt, q, hi, wide, t_bool));
+			wb_open_if(p);
+			wb_addr_store(p, res, hi);
+			wb_close(p);
+			if (is_signed) {
+				wbValue lo = wb_value_fresh(p, wb_const(p, expr, wide, exact_value_i64(-cast(i64)hi_value - 1)));
+				wb_push(p, wb_emit_arith(p, expr, Token_Lt, q, lo, wide, t_bool));
+				wb_open_if(p);
+				wb_addr_store(p, res, lo);
+				wb_close(p);
+			}
+			q = wb_addr_load(p, res);
+		}
+		return wb_emit_conv(p, wb_emit_conv(p, q, platform_type), type);
+	}
+
 	case BuiltinProc_read_cycle_counter:
+		if (build_context.metrics.os == TargetOs_wasi || build_context.metrics.os == TargetOs_js || build_context.metrics.os == TargetOs_orca) {
+			auto no_args = array_make<wbValue>(temporary_allocator(), 0);
+			wbValue res = wb_emit_runtime_call(p, "_read_cycle_counter", no_args);
+			res.type = type;
+			return res;
+		}
+		return wb_value_const_int(type, 0);
 	case BuiltinProc_read_cycle_counter_frequency:
+		// TODO-UPDATE-COMMENT: read_cycle_counter now calls the runtime on wasi, js and orca
+		// ---
 		// wasm has no cycle counter
 		return wb_value_const_int(type, 0);
 	case BuiltinProc_frame_address:
@@ -5094,10 +5220,8 @@ gb_internal wbValue wb_build_builtin_call_internal(wbProcedure *p, Ast *expr, Bu
 		Type *ft = base_complex_elem_type(type);
 		wbAddr dst = wb_add_temp(p, type);
 		i32 fs = cast(i32)type_size_of(ft);
-		wbValue re = wb_emit_conv(p, wb_build_expr(p, args[0]), ft);
-		wbValue im = wb_emit_conv(p, wb_build_expr(p, args[1]), ft);
-		wb_emit_store(p, dst.index, dst.offset, re, ft);
-		wb_emit_store(p, dst.index, dst.offset + fs, im, ft);
+		wb_emit_store(p, dst.index, dst.offset, wb_emit_conv(p, wb_build_expr(p, args[0]), ft), ft);
+		wb_emit_store(p, dst.index, dst.offset + fs, wb_emit_conv(p, wb_build_expr(p, args[1]), ft), ft);
 		return wb_value_memory(dst.index, dst.offset, type);
 	}
 
@@ -5133,9 +5257,7 @@ gb_internal wbValue wb_build_builtin_call_internal(wbProcedure *p, Ast *expr, Bu
 			return wb_type_info(p, type_of_expr(arg));
 		}
 		GB_ASSERT(is_type_typeid(tav.type));
-		auto call_args = array_make<wbValue>(temporary_allocator(), 1);
-		call_args[0] = wb_build_expr(p, arg);
-		return wb_emit_runtime_call(p, "__type_info_of", call_args);
+		return wb_emit_runtime_call(p, "__type_info_of", wb_args({wb_build_expr(p, arg)}));
 	}
 
 	case BuiltinProc_typeid_of: {
@@ -5160,8 +5282,7 @@ gb_internal wbValue wb_build_builtin_call_internal(wbProcedure *p, Ast *expr, Bu
 		}
 		break;
 	}
-	wb_unsupported(p, expr, "builtin procedure");
-	return wb_value_invalid();
+	return wb_unsupported(p, expr, "builtin procedure");
 }
 
 // Pushes one argument of a call as the wasm values wb_functype_of_proc gives the parameter
@@ -5297,8 +5418,7 @@ gb_internal wbValue wb_build_c_vararg_buffer(wbProcedure *p, Ast *expr, Slice<wb
 	for_array(i, values) {
 		Type *t = values[i].type;
 		if (!wb_abi_is_basic(t)) {
-			wb_unsupported(p, expr, "aggregate C variadic argument");
-			return wb_value_invalid();
+			return wb_unsupported(p, expr, "aggregate C variadic argument");
 		}
 		i64 align = gb_max(type_align_of(t), 4);
 		size = align_formula(size, align);
@@ -5479,8 +5599,35 @@ gb_internal wbValue wb_build_builtin_directive(wbProcedure *p, Ast *expr) {
 		}
 		return wb_source_code_location(p, procedure, pos);
 	}
-	wb_unsupported(p, expr, "builtin directive");
-	return wb_value_invalid();
+	if (name == "load_directory") {
+		wbModule *m = p->module;
+		LoadDirectoryCache *cache = map_must_get(&m->info->load_directory_map, expr);
+		isize count = cache->files.count;
+		Type *file_type = t_load_directory_file;
+		Type *file_bt = base_type(file_type);
+		i64 file_size = type_size_of(file_type);
+		u32 backing = 0;
+		if (count > 0) {
+			u8 *bytes = wb_scratch(file_size*count);
+			for_array(i, cache->files) {
+				LoadFileCache *file = cache->files[i];
+				String file_name = filename_without_directory(file->path);
+				Type *ft = nullptr;
+				i64 offset = type_offset_of(file_bt, 0, &ft);
+				wb_write_const_data(m, ft, exact_value_string(file_name), bytes + i*file_size + offset);
+				offset = type_offset_of(file_bt, 1, &ft);
+				wb_write_const_data(m, ft, exact_value_string(file->data), bytes + i*file_size + offset);
+			}
+			backing = wb_const_data_add(m, bytes, file_size*count, type_align_of(file_type));
+		}
+		Type *slice_type = type_of_expr(expr);
+		i64 slice_size = type_size_of(slice_type);
+		u8 *slice_bytes = wb_scratch(slice_size);
+		wb_write_slice_bytes(slice_bytes, slice_type, backing, count);
+		u32 addr = wb_const_data_add(m, slice_bytes, slice_size, type_align_of(slice_type));
+		return wb_value_memory(WB_NO_LOCAL, cast(i32)addr, slice_type);
+	}
+	return wb_unsupported(p, expr, "builtin directive");
 }
 
 gb_internal wbValue wb_build_call_expr_internal(wbProcedure *p, Ast *expr) {
@@ -5499,16 +5646,14 @@ gb_internal wbValue wb_build_call_expr_internal(wbProcedure *p, Ast *expr) {
 			if (ce->proc->kind == Ast_BasicDirective) {
 				return wb_build_builtin_directive(p, expr);
 			}
-			wb_unsupported(p, expr, "builtin procedure call");
-			return wb_value_invalid();
+			return wb_unsupported(p, expr, "builtin procedure call");
 		}
 		return wb_build_builtin_call(p, expr, cast(BuiltinProcId)e->Builtin.id);
 	}
 
 	Type *pt = base_type(proc_tv.type);
 	if (pt == nullptr || pt->kind != Type_Proc) {
-		wb_unsupported(p, expr, "call of non-procedure");
-		return wb_value_invalid();
+		return wb_unsupported(p, expr, "call of non-procedure");
 	}
 	bool c_vararg = pt->Proc.c_vararg;
 
@@ -5565,8 +5710,7 @@ gb_internal wbValue wb_build_call_expr_internal(wbProcedure *p, Ast *expr) {
 				isize index = values.count;
 				Type *param_type = index < variadic_index ? pt->Proc.params->Tuple.variables[index]->type : elem_type;
 				if (param_type == nullptr) {
-					wb_unsupported(p, positional[i], "argument count");
-					return wb_value_invalid();
+					return wb_unsupported(p, positional[i], "argument count");
 				}
 				wbValue v = wb_tuple_field(p, tuple, j);
 				if (c_vararg && index >= variadic_index) {
@@ -5592,8 +5736,7 @@ gb_internal wbValue wb_build_call_expr_internal(wbProcedure *p, Ast *expr) {
 		} else if (variadic) {
 			param_type = vari_expand ? slice_type : elem_type;
 		} else {
-			wb_unsupported(p, positional[i], "argument count");
-			return wb_value_invalid();
+			return wb_unsupported(p, positional[i], "argument count");
 		}
 		wbValue v = wb_build_expr(p, positional[i]);
 		if (v.kind == wbValue_Invalid) {
@@ -5631,8 +5774,7 @@ gb_internal wbValue wb_build_call_expr_internal(wbProcedure *p, Ast *expr) {
 	}
 	if (variadic && c_vararg) {
 		if (vari_expand) {
-			wb_unsupported(p, expr, "expanded C variadic arguments");
-			return wb_value_invalid();
+			return wb_unsupported(p, expr, "expanded C variadic arguments");
 		}
 		wbValue buffer = wb_build_c_vararg_buffer(p, expr, slice(slice_from_array(values), variadic_index, values.count));
 		if (buffer.kind == wbValue_Invalid) {
@@ -5676,12 +5818,10 @@ gb_internal wbValue wb_build_call_expr_internal(wbProcedure *p, Ast *expr) {
 		String name = fv->field->Ident.token.string;
 		isize index = lookup_procedure_parameter(pt, name);
 		if (index < 0) {
-			wb_unsupported(p, arg, "named argument");
-			return wb_value_invalid();
+			return wb_unsupported(p, arg, "named argument");
 		}
 		if (c_vararg && variadic && index == variadic_index) {
-			wb_unsupported(p, arg, "named C variadic argument");
-			return wb_value_invalid();
+			return wb_unsupported(p, arg, "named C variadic argument");
 		}
 		Type *param_type = pt->Proc.params->Tuple.variables[index]->type;
 		wbValue v = wb_emit_conv(p, wb_build_expr(p, fv->value), param_type);
@@ -5706,8 +5846,7 @@ gb_internal wbValue wb_build_call_expr_internal(wbProcedure *p, Ast *expr) {
 			args[i] = wb_build_param_value(p, expr, param->type, pv);
 			fresh[i] = pv.kind != ParameterValue_Value || wb_expr_yields_fresh_memory(p, pv.ast_value);
 		} else {
-			wb_unsupported(p, expr, "missing argument");
-			return wb_value_invalid();
+			return wb_unsupported(p, expr, "missing argument");
 		}
 		if (args[i].kind == wbValue_Invalid) {
 			return args[i];
@@ -5728,6 +5867,7 @@ gb_internal wbValue wb_build_call_expr_internal(wbProcedure *p, Ast *expr) {
 		wbValue v = args[i];
 		if (v.kind == wbValue_Memory && !fresh[i] && !wb_value_is_param_memory(p, v) && !wb_value_is_const_memory(p, v)) {
 			v = wb_value_copy(p, v);
+			args[i] = v;
 		}
 		array_add(&final_args, v);
 	}
@@ -5845,8 +5985,7 @@ gb_internal wbValue wb_build_or_return(wbProcedure *p, Ast *expr, Ast *arg, Type
 	Type *pt = base_type(p->type);
 	Type *results = pt->Proc.results;
 	if (results == nullptr || results->Tuple.variables.count == 0) {
-		wb_unsupported(p, expr, "or_return in a procedure without results");
-		return wb_value_invalid();
+		return wb_unsupported(p, expr, "or_return in a procedure without results");
 	}
 	TypeTuple *tuple = &results->Tuple;
 	Entity *end_entity = tuple->variables[tuple->variables.count-1];
@@ -5864,8 +6003,7 @@ gb_internal wbValue wb_build_or_return(wbProcedure *p, Ast *expr, Ast *arg, Type
 			}
 		} else {
 			if (tuple->variables.count != 1) {
-				wb_unsupported(p, expr, "or_return with unnamed results");
-				return wb_value_invalid();
+				return wb_unsupported(p, expr, "or_return with unnamed results");
 			}
 			array_add(&values, err);
 		}
@@ -5956,8 +6094,7 @@ gb_internal wbValue wb_build_slice_expr(wbProcedure *p, Ast *expr) {
 			return wb_addr_get_ptr(p, a, result_type);
 		}
 	} else {
-		wb_unsupported_type(p, expr, base_t);
-		return wb_value_invalid();
+		return wb_unsupported_type(p, expr, base_t);
 	}
 	if (data.kind == wbValue_Invalid) {
 		return wb_value_invalid();
@@ -6038,8 +6175,7 @@ gb_internal wbValue wb_build_expr_internal(wbProcedure *p, Ast *expr) {
 	case_ast_node(i, Ident, expr);
 		Entity *e = entity_of_node(expr);
 		if (e == nullptr) {
-			wb_unsupported(p, expr, "identifier");
-			return wb_value_invalid();
+			return wb_unsupported(p, expr, "identifier");
 		}
 		if (e->kind == Entity_Nil) {
 			// untyped nil: a zero word, converted by wb_emit_conv at the use site
@@ -6066,8 +6202,7 @@ gb_internal wbValue wb_build_expr_internal(wbProcedure *p, Ast *expr) {
 		if (e->kind == Entity_Constant) {
 			return wb_const(p, expr, tv.type, e->Constant.value);
 		}
-		wb_unsupported(p, expr, "identifier kind");
-		return wb_value_invalid();
+		return wb_unsupported(p, expr, "identifier kind");
 	case_end;
 
 	case_ast_node(im, Implicit, expr);
@@ -6091,8 +6226,7 @@ gb_internal wbValue wb_build_expr_internal(wbProcedure *p, Ast *expr) {
 			if (e != nullptr && e->kind == Entity_Procedure) {
 				return wb_value_const_int(tv.type, wb_table_index(p->module, wb_procedure_for_entity(p->module, e)));
 			}
-			wb_unsupported(p, expr, "selector on a type");
-			return wb_value_invalid();
+			return wb_unsupported(p, expr, "selector on a type");
 		}
 		wbAddr addr = wb_build_addr(p, expr);
 		if (addr.kind == wbAddr_Invalid) {
@@ -6253,6 +6387,5 @@ gb_internal wbValue wb_build_expr_internal(wbProcedure *p, Ast *expr) {
 	case_end;
 	}
 
-	wb_unsupported(p, expr, "expression");
-	return wb_value_invalid();
+	return wb_unsupported(p, expr, "expression");
 }

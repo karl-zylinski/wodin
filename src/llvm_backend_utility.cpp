@@ -434,6 +434,21 @@ gb_internal lbValue lb_soa_zip(lbProcedure *p, AstCallExpr *ce, TypeAndValue con
 	return lb_addr_load(p, res);
 }
 
+// The `#soa[]` view of type `view_type` of the columns of the #soa array `soa` points to, from `column` on
+gb_internal lbValue lb_soa_split_view(lbProcedure *p, lbValue soa, i32 column, Type *view_type) {
+	Type *t = base_type(type_deref(soa.type));
+	i32 count = cast(i32)soa_field_count(view_type);
+	lbAddr view = lb_add_local_generated(p, view_type, false);
+	for (i32 i = 0; i < count; i++) {
+		lbValue data = lb_emit_struct_ep(p, soa, column+i);
+		data = soa_has_inline_fields(t) ? lb_emit_array_epi(p, data, 0) : lb_emit_load(p, data);
+		lbValue dst = lb_emit_struct_ep(p, view.addr, i);
+		lb_emit_store(p, dst, lb_emit_conv(p, data, type_deref(dst.type)));
+	}
+	lb_emit_store(p, lb_emit_struct_ep(p, view.addr, count), lb_soa_struct_len(p, soa));
+	return lb_addr_load(p, view);
+}
+
 gb_internal lbValue lb_soa_unzip(lbProcedure *p, AstCallExpr *ce, TypeAndValue const &tv) {
 	GB_ASSERT(ce->args.count == 1);
 
@@ -444,17 +459,24 @@ gb_internal lbValue lb_soa_unzip(lbProcedure *p, AstCallExpr *ce, TypeAndValue c
 	lbValue len = lb_soa_struct_len(p, arg);
 
 	lbAddr res = lb_add_local_generated(p, tv.type, true);
-	if (is_type_tuple(tv.type)) {
-		lbValue rp = lb_addr_get_ptr(p, res);
-		for (i32 i = 0; i < cast(i32)(t->Struct.fields.count-1); i++) {
-			lbValue ptr = lb_emit_struct_ev(p, arg, i);
-			lbAddr dst = lb_addr(lb_emit_struct_ep(p, rp, i));
-			lb_fill_slice(p, dst, ptr, len);
+	lbValue rp = lb_addr_get_ptr(p, res);
+	lbValue soa = {};
+	bool is_tuple = is_type_tuple(tv.type);
+	i32 result_count = is_tuple ? cast(i32)tv.type->Tuple.variables.count : 1;
+	i32 column = 0;
+	for (i32 i = 0; i < result_count; i++) {
+		Type *result = is_tuple ? tv.type->Tuple.variables[i]->type : tv.type;
+		if (is_type_slice(result)) {
+			lbValue ptr = lb_emit_struct_ev(p, arg, column++);
+			lb_fill_slice(p, lb_addr(is_tuple ? lb_emit_struct_ep(p, rp, i) : rp), ptr, len);
+			continue;
 		}
-	} else {
-		GB_ASSERT(is_type_slice(tv.type));
-		lbValue ptr = lb_emit_struct_ev(p, arg, 0);
-		lb_fill_slice(p, res, ptr, len);
+		// NOTE(bill): the `#soa[]` view of a `#soa_split` field's columns
+		if (soa.value == nullptr) {
+			soa = lb_address_from_load_or_generate_local(p, arg);
+		}
+		lb_emit_store(p, is_tuple ? lb_emit_struct_ep(p, rp, i) : rp, lb_soa_split_view(p, soa, column, result));
+		column += cast(i32)soa_field_count(result);
 	}
 
 	return lb_addr_load(p, res);
@@ -871,8 +893,9 @@ gb_internal lbValue lb_emit_union_cast_only_ok_check(lbProcedure *p, lbValue val
 		lbValue data = lb_emit_transmute(p, value, dst);
 		cond = lb_emit_comp_against_nil(p, Token_NotEq, data);
 	} else {
+		Type *vt = type_info_variant_shim_type(src, dst);
 		lbValue tag = lb_emit_union_tag_value(p, value);
-		lbValue dst_tag = lb_const_union_tag(m, src, dst);
+		lbValue dst_tag = lb_const_union_tag(m, src, vt ? vt : dst);
 		cond = lb_emit_comp(p, Token_CmpEq, tag, dst_tag);
 	}
 
@@ -906,8 +929,14 @@ gb_internal lbValue lb_emit_union_cast(lbProcedure *p, lbValue value, Type *type
 
 	lbValue value_  = lb_address_from_load_or_generate_local(p, value);
 
+	Type *vt = type_info_variant_shim_type(src, dst);
+
 	if ((p->state_flags & StateFlag_no_type_assert) != 0 && !is_tuple) {
 		// no tag check, just load the variant data at the front
+		if (vt != nullptr) {
+			lbValue stored = lb_emit_load(p, lb_emit_union_variant_ptr(p, value_, vt));
+			return lb_emit_load(p, stored);
+		}
 		lbValue ptr = lb_emit_union_variant_ptr(p, value_, dst);
 		return lb_emit_load(p, ptr);
 	}
@@ -924,7 +953,7 @@ gb_internal lbValue lb_emit_union_cast(lbProcedure *p, lbValue value, Type *type
 		data = lb_emit_load(p, lb_emit_union_variant_ptr(p, value_, dst));
 	} else {
 		tag     = lb_emit_load(p, lb_emit_union_tag_ptr(p, value_));
-		dst_tag = lb_const_union_tag(m, src, dst);
+		dst_tag = lb_const_union_tag(m, src, vt ? vt : dst);
 	}
 
 	lbBlock *ok_block = lb_create_block(p, "union_cast.ok");
@@ -943,7 +972,12 @@ gb_internal lbValue lb_emit_union_cast(lbProcedure *p, lbValue value, Type *type
 
 
 	if (data.value == nullptr) {
-		data = lb_emit_load(p, lb_emit_union_variant_ptr(p, value_, dst));
+		if (vt != nullptr) {
+			lbValue stored = lb_emit_load(p, lb_emit_union_variant_ptr(p, value_, vt));
+			data = lb_emit_load(p, stored);
+		} else {
+			data = lb_emit_load(p, lb_emit_union_variant_ptr(p, value_, dst));
+		}
 	}
 	lb_emit_store(p, gep0, data);
 	lb_emit_store(p, gep1, lb_const_bool(m, t_bool, true));
@@ -970,7 +1004,7 @@ gb_internal lbValue lb_emit_union_cast(lbProcedure *p, lbValue value, Type *type
 
 			if (!build_context.no_rtti) {
 				args[4] = lb_typeid(m, src_type);
-				args[5] = lb_typeid(m, dst_type);
+				args[5] = lb_typeid(m, vt ? vt : dst_type);
 				args[6] = lb_emit_conv(p, value_, t_rawptr);
 			}
 
@@ -1087,8 +1121,60 @@ gb_internal lbAddr lb_find_or_generate_context_ptr(lbProcedure *p) {
 	return c;
 }
 
+gb_internal LLVMValueRef lb_pointer_base(LLVMValueRef ptr) {
+	for (;;) {
+		if (LLVMIsAGetElementPtrInst(ptr) || LLVMIsABitCastInst(ptr) || LLVMIsAAddrSpaceCastInst(ptr)) {
+			ptr = LLVMGetOperand(ptr, 0);
+			continue;
+		}
+		if (LLVMIsAConstantExpr(ptr)) {
+			LLVMOpcode op = LLVMGetConstOpcode(ptr);
+			if (op == LLVMGetElementPtr || op == LLVMBitCast || op == LLVMAddrSpaceCast) {
+				ptr = LLVMGetOperand(ptr, 0);
+				continue;
+			}
+		}
+		return ptr;
+	}
+}
+
+gb_internal bool lb_is_load_from(LLVMValueRef value, LLVMValueRef ptr) {
+	return LLVMIsALoadInst(value) && LLVMGetOperand(value, 0) == ptr;
+}
+
+gb_internal bool lb_is_plain_load(lbModule *m, LLVMValueRef value) {
+	return LLVMIsALoadInst(value) && lb_is_plain_access(m, value);
+}
+
+gb_internal i32 lb_current_call(lbProcedure *p) {
+	if (p->call_stack.count == 0) {
+		return 0;
+	}
+	return p->call_stack[p->call_stack.count-1];
+}
+
+// NOTE(bill): -internal-by-value: an `any` boxed from a value straight into a call gets its own pointer to the value.
+// Through it, lb_drop_unneeded_copies sees which call the value is reachable from.
+gb_internal LLVMValueRef lb_any_data_for_call(lbProcedure *p, lbValue value, LLVMValueRef data) {
+	i32 call = lb_current_call(p);
+	if (call == 0) {
+		return data;
+	}
+	if (!lb_is_load_from(value.value, data)) {
+		return data;
+	}
+
+	LLVMValueRef zero = LLVMConstInt(LLVMInt64TypeInContext(p->module->ctx), 0, false);
+	LLVMValueRef box  = LLVMBuildGEP2(p->builder, LLVMInt8TypeInContext(p->module->ctx), data, &zero, 1, "");
+	if (!LLVMIsAGetElementPtrInst(box)) {
+		return data;
+	}
+	map_set(&p->any_boxes, box, call);
+	return box;
+}
+
 gb_internal lbValue lb_address_from_load_or_generate_local(lbProcedure *p, lbValue value) {
-	if (!p->in_multi_assignment && LLVMIsALoadInst(value.value)) {
+	if (!p->in_multi_assignment && lb_is_plain_load(p->module, value.value)) {
 		lbValue res = {};
 		res.value = LLVMGetOperand(value.value, 0);
 		res.type = alloc_type_pointer(value.type);
@@ -1103,7 +1189,7 @@ gb_internal lbValue lb_address_from_load_or_generate_local(lbProcedure *p, lbVal
 }
 gb_internal i64 lb_known_value_address_alignment(lbProcedure *p, lbValue value, lbValue ptr, i64 assumed) {
 	i64 known = cast(i64)lb_known_address_alignment(p->module, ptr.value, cast(u64)assumed);
-	if (LLVMIsALoadInst(value.value) && ptr.value == LLVMGetOperand(value.value, 0)) {
+	if (lb_is_load_from(value.value, ptr.value)) {
 		i64 load_align = LLVMGetAlignment(value.value);
 		if (load_align < gb_min(type_align_of(value.type), lb_alignof(LLVMTypeOf(value.value)))) {
 			known = gb_min(known, load_align);
@@ -1530,7 +1616,7 @@ gb_internal lbValue lb_emit_struct_ev(lbProcedure *p, lbValue s, i32 index) {
 		return lb_emit_tuple_ev(p, s, index);
 	}
 
-	if (LLVMIsALoadInst(s.value)) {
+	if (lb_is_plain_load(p->module, s.value)) {
 		lbValue res = {};
 		res.value = LLVMGetOperand(s.value, 0);
 		res.type = alloc_type_pointer(s.type);
@@ -1681,12 +1767,18 @@ gb_internal lbValue lb_emit_deep_field_gep(lbProcedure *p, lbValue e, Selection 
 			addr = lb_emit_load(p, addr);
 			soa_index = lb_emit_load(p, soa_index);
 
-			lbValue arr = lb_emit_struct_ep(p, addr, index);
-
 			Type *t = base_type(type_deref(addr.type));
 			GB_ASSERT(is_type_soa_struct(t));
 
-			if (t->Struct.soa_kind == StructSoa_Fixed) {
+			i32 column = 0;
+			isize next = i;
+			Type *split = soa_split_select(t->Struct.soa_elem, sel, &next, &column);
+			GB_ASSERT_MSG(split == nullptr, "a '#soa_split' field has no address");
+			i = next-1;
+
+			lbValue arr = lb_emit_struct_ep(p, addr, column);
+
+			if (soa_has_inline_fields(t)) {
 				e = lb_emit_array_ep(p, arr, soa_index);
 			} else {
 				e = lb_emit_ptr_offset(p, lb_emit_load(p, arr), soa_index);
@@ -2087,17 +2179,10 @@ gb_internal lbValue lb_soa_struct_len(lbProcedure *p, lbValue value) {
 	}
 
 	GB_ASSERT(t->Struct.soa_kind == StructSoa_Slice ||
-	          t->Struct.soa_kind == StructSoa_Dynamic);
+	          t->Struct.soa_kind == StructSoa_Dynamic ||
+	          t->Struct.soa_kind == StructSoa_FixedCapacityDynamic);
 
-	isize n = 0;
-	Type *elem = base_type(t->Struct.soa_elem);
-	if (elem->kind == Type_Struct) {
-		n = cast(isize)elem->Struct.fields.count;
-	} else if (elem->kind == Type_Array) {
-		n = cast(isize)elem->Array.count;
-	} else {
-		GB_PANIC("Unreachable");
-	}
+	isize n = soa_field_count(t);
 
 	if (is_ptr) {
 		lbValue v = lb_emit_struct_ep(p, value, cast(i32)n);
@@ -2115,21 +2200,13 @@ gb_internal lbValue lb_soa_struct_cap(lbProcedure *p, lbValue value) {
 		t = base_type(type_deref(t));
 	}
 
-	if (t->Struct.soa_kind == StructSoa_Fixed) {
+	if (soa_has_inline_fields(t)) {
 		return lb_const_int(p->module, t_int, t->Struct.soa_count);
 	}
 
 	GB_ASSERT(t->Struct.soa_kind == StructSoa_Dynamic);
 
-	isize n = 0;
-	Type *elem = base_type(t->Struct.soa_elem);
-	if (elem->kind == Type_Struct) {
-		n = cast(isize)elem->Struct.fields.count+1;
-	} else if (elem->kind == Type_Array) {
-		n = cast(isize)elem->Array.count+1;
-	} else {
-		GB_PANIC("Unreachable");
-	}
+	isize n = soa_field_count(t)+1;
 
 	if (is_ptr) {
 		lbValue v = lb_emit_struct_ep(p, value, cast(i32)n);
@@ -3609,4 +3686,38 @@ gb_internal bool lb_x86_features_need_evex512(String features) {
 #else
 	return false;
 #endif
+}
+
+gb_internal void lb_add_target_features_to_proc(lbModule *m, LLVMValueRef proc_value, String const &features) {
+	gbString feature_str = gb_string_make(temporary_allocator(), "");
+
+	char const *attr_name = "target-features";
+	LLVMAttributeRef existing = LLVMGetStringAttributeAtIndex(proc_value, LLVMAttributeIndex_FunctionIndex, attr_name, cast(unsigned)gb_strlen(attr_name));
+	if (existing != nullptr) {
+		unsigned existing_len = 0;
+		char const *existing_str = LLVMGetStringAttributeValue(existing, &existing_len);
+		feature_str = gb_string_append_length(feature_str, existing_str, existing_len);
+	} else {
+		feature_str = gb_string_append_length(feature_str, m->gen->target_features.text, m->gen->target_features.len);
+	}
+
+	String_Iterator it = {features, 0};
+	String str = {};
+	while (string_split_iterator_next(&it, ',', &str)) {
+		if (str.len == 0) {
+			continue;
+		}
+		if (gb_string_length(feature_str) > 0) {
+			feature_str = gb_string_appendc(feature_str, ",");
+		}
+		if (!(string_starts_with(str, '+') || string_starts_with(str, '-'))) {
+			feature_str = gb_string_appendc(feature_str, "+");
+		}
+		feature_str = gb_string_append_length(feature_str, str.text, str.len);
+	}
+	if (lb_x86_features_need_evex512(features)) {
+		feature_str = gb_string_appendc(feature_str, gb_string_length(feature_str) > 0 ? ",+evex512" : "+evex512");
+	}
+
+	lb_add_attribute_to_proc_with_string(m, proc_value, str_lit("target-features"), make_string(cast(u8 const *)feature_str, gb_string_length(feature_str)));
 }

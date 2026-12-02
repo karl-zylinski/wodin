@@ -39,15 +39,16 @@ build without LLVM and for WASI: `src/gb/gb.h`, `src/microarch.cpp`,
 `src/string_interner.cpp`, `src/bug_report.cpp`, `src/timings.cpp`,
 `src/llvm_backend.cpp` (`ODIN_NO_LLVM`), and one line of `src/parser.cpp`
 (`ast_node_size` measures the variant's offset in `Ast` instead of assuming
-it equals `sizeof(AstCommonStuff)`, which on wasm32 it does not). In `core`: `core/testing/runner_single_threaded.odin` and
-`core/terminal/terminal_other.odin`. To see the whole footprint:
+it equals `sizeof(AstCommonStuff)`, which on wasm32 it does not), `src/linker.cpp`, `src/cached.cpp`
+(`mkdtemp`, `fchmod` and `readlinkat` do not exist on WASI). In `core`: `core/testing/runner_single_threaded.odin`
+(upstream has its own `core/terminal/terminal_wasi.odin` since December 2026). To see the whole footprint:
 
     git diff --stat $(git merge-base master upstream/master) master
 
 Build scripts, at the root next to `build_odin.sh`:
 
 - `build_odin_nollvm.sh` -- the compiler without LLVM; it can only generate code with `-backend:wasm`
-- `build_odin_wasi.sh [debug|release]` -- the compiler as a WASI module (`odin.wasm`) with [wasi-sdk](https://github.com/WebAssembly/wasi-sdk) (`WASI_SDK=~/wasi-sdk`, `OUT=odin.wasm`); this is what the playground runs in the browser, so its size matters (about 4.5 MB, 1.30 MB gzipped; it was 3.7 MB before the November 2026 merge, which brought `checker_global.cpp`, `semantics_writer.cpp`, `big_rat.cpp`, `check_escape.cpp` and `check_atomics.cpp`)
+- `build_odin_wasi.sh [debug|release]` -- the compiler as a WASI module (`odin.wasm`) with [wasi-sdk](https://github.com/WebAssembly/wasi-sdk) (`WASI_SDK=~/wasi-sdk`, `OUT=odin.wasm`); this is what the playground runs in the browser, so its size matters (about 4.7 MB, 1.36 MB gzipped in December 2026; it was 3.7 MB before the November 2026 merge, which brought `checker_global.cpp`, `semantics_writer.cpp`, `big_rat.cpp`, `check_escape.cpp` and `check_atomics.cpp`)
 
 Flags: `-backend:wasm` selects the backend; `-wasm-lower-all` lowers every
 procedure of the packages being compiled, not only the reachable ones (it
@@ -65,17 +66,19 @@ outputs in `tests/wasm_backend/out/` (ignored by git):
 
 | Command | What it checks | Takes | Expected |
 |---|---|---|---|
-| `tests/wasm_backend/run.sh` | The differential harness: each `phase*` package built with both backends, run under wasmtime, outputs compared. New backend features get a test here | ~4 min | `186/186 passed` (November 2026; the number grows with the tests) |
+| `tests/wasm_backend/run.sh` | The differential harness: each `phase*` package built with both backends, run under wasmtime, outputs compared. New backend features get a test here | ~4 min | `188/188 passed` (December 2026; the number grows with the tests) |
 | `tests/wasm_backend/upstream_tests.sh [paths]` | Odin's own tests (`tests/internal` by default; `tests/core/*/` and `tests/issues/*/` on request) through both backends, verdicts or output compared. **This is the first thing to run on anything upstream added or changed** | seconds per file | every line `same`, except where the LLVM *reference* itself fails for wasm32 while the backend passes: `test_simd.odin` (an LLVM legalisation error), `test_union_const.odin`, `test_union_const_nonconstantable.odin`, `test_packed_field.odin`, `tests/issues/test_issue_7817`, `test_issue_distinct_constraint` (an assertion in `lb_emit_call`), and `test_128.odin`, where the reference fails `test_128_align` and the backend passes both. In `tests/issues`, the four programs with a `.c` file fail under both for want of the C object |
-| `tests/wasm_backend/sweep.sh` | Every core and vendor package lowered whole with `-wasm-lower-all` | ~10 min | `ok=262 fail=1 skipped=107` -- the failure is `vendor/box3d`, whose `box3d_wasm.o` lacks `b3InternalAssert` |
+| `tests/wasm_backend/sweep.sh` | Every core and vendor package lowered whole with `-wasm-lower-all` | ~10 min | `ok=273 fail=1 skipped=115` -- the failure is `vendor/box3d`, whose `box3d_wasm.o` lacks `b3InternalAssert` |
 | `tests/wasm_backend/bench/run.sh` | Twelve benchmarks, LLVM `-o:speed` against the backend | ~1 min | see the table below |
-| `./build_odin_wasi.sh release` | The compiler still builds without LLVM and for WASI (the merge may have added something `ODIN_NO_LLVM` has to exclude) | ~2 min | `odin.wasm` around 4.5 MB |
+| `./build_odin_wasi.sh release` | The compiler still builds without LLVM and for WASI (the merge may have added something `ODIN_NO_LLVM` has to exclude) | ~2 min | `odin.wasm` around 4.7 MB |
 | karl2d.com: `playground/_source/test/run_all_examples.sh` | The Karl2D examples compiled and run in a headless Firefox by the playground, on the new `odin.wasm`. **The only test of the WASI build itself**, which can break where the native compiler does not (32-bit pointers, no threads) | ~8 min | `pass=26 fail=0` |
 
-The benchmarks, in milliseconds under wasmtime, as of November 2026 (LLVM /
-backend): bunnies 33 / 38, entities 23 / 24, matrix 48 / 47, map 112 / 114,
-string_map 67 / 81, sort 1256 / 715, sort_struct 304 / 181, fib 11 / 15,
-fmt 54 / 68, dyn_array 15 / 19, pixels 28 / 28, particles_soa 51 / 56. A row
+The benchmarks, in milliseconds under wasmtime, as of December 2026 (LLVM 22 /
+backend, on another machine than the November numbers): bunnies 27 / 31,
+entities 20 / 24, matrix 47 / 47, map 120 / 122, string_map 70 / 88,
+sort 58 / 106, sort_struct 39 / 56, fib 9 / 15, fmt 53 / 71, dyn_array 13 / 18,
+pixels 26 / 26, particles_soa 55 / 53 (sort and sort_struct were 1256 / 715
+and 304 / 181 in November: upstream replaced the sort in `core:slice`). A row
 that moves by a fifth or more after a change is a real change. The November
 merge moved several rows (map and fmt got much faster, bunnies, sort and
 particles_soa slower on the backend side); that was upstream's `core`, not
@@ -247,3 +250,65 @@ For the record, and as a sense of what to expect:
   (a field list whose `count` was a pointer). Invisible on 64-bit, where
   both are 32. Hence the `ast_node_size` line above, and why the playground
   run is on the list.
+- 995 commits, December 2026 (`Type_Info` variants as subtypes behind a union
+  of pointers, the `#soa` rework, range snapshots, a new sort, path
+  confinement, `core:archive`, `core:crypto/tls`): two conflicts, both in
+  files the fork touches (`run_subprocess` gained a `term_signal` parameter in
+  `main.cpp`; `get_tune_microarchitecture` and the `-microarch:native` change
+  went into `microarch.cpp`, with a forward declaration in `llvm_backend.cpp`).
+  One silent one: upstream added `core/terminal/terminal_wasi.odin` next to the
+  fork's `terminal_other.odin` (`js, wasi`), so every wasi program that imports
+  `core:terminal` stopped compiling under *both* backends, and
+  `upstream_tests.sh` said "0 differ" for all of `tests/internal` because both
+  failed the same way. When everything is `same`, look at one log. The fork's
+  file is gone; `terminal_js.odin` is upstream's again. Then: every program
+  with RTTI panicked the compiler (each `type_table` entry is now a whole
+  `Type_Info_X` record with the `Type_Info` header first and `variant`
+  pointing at the entry itself, `usings` became `field_flags`), and the
+  deprecated `case Type_Info_X:` / `.(Type_Info_X)` forms need
+  `type_info_variant_shim_type` in union casts, `&x.(T)` and type switches.
+  `#soa`: `intrinsics.type_soa_field_sizes` (every `append` to an
+  `#soa[dynamic]` needs it), `#soa[dynamic; N]T`, `s.x` as a slice,
+  `#soa_split` fields and their views, `soa_unzip` per field,
+  `#soa[N]T` <-> `[N]T`, `#soa[]T{...}` literals, staggered inline columns,
+  ranging over an `#soa` pointer (`phase5_soa`). The rest is in
+  `phase5_merge`: `simd_lanes_shift_left/right`, `simd_odd_even` now
+  interleaving, `fixed_point_mul/div(_sat)` at twice the width (`core:math/fixed`
+  uses them now; 128-bit operands would need 256-bit arithmetic and are still
+  unsupported, so `tests/core/math/fixed` does not build), `prefetch_*` as
+  no-ops, `min`/`max` of 128-bit integers (`core:net`), `read_cycle_counter`
+  through `runtime._read_cycle_counter` on wasi and js, `#load_directory`,
+  `#caller_expression` with the exact text, `-path-prefix-map` and
+  `-source-code-locations` in `#location` and RTTI, a constant cut down to a
+  `using` subtype (`g: Tile = Tile_Ground{...}`), swizzles with more than four
+  indices as assignment targets, a multiple assignment reading every value
+  before a later call can change it (and copying what goes into an `any`),
+  by-value `deferred_in` arguments snapshotted at the call. And one that
+  predates every merge and that `tests/issues/test_range_snapshot` found:
+  `for x in array` copied a fixed or dynamic array first, where the LLVM
+  backend ranges over it in place and reads a dynamic array's data and length
+  again for every element, so that an `append` or a `clear` in the body is
+  seen. Likewise older: a constant slice literal in a procedure
+  (`list := []int{0, 1, 3}`) pointed at one static backing array, so what a
+  loop body wrote into it was still there on the next iteration
+  (`tests/core/container`, `test_bit_array_bias`); its backing is now copied
+  into the frame, as LLVM does. A semantic-compression review after the merge
+  found two more bugs that were copies drifting apart: the optimiser's
+  dropped-block-result rewrite had its own copy of `wb_opt_block_exits` without
+  the `br_table` check, and the type assertion check built its own
+  file/line/column and ignored `-source-code-locations`.
+  The sweep's new failures were all one of three things: the builtins
+  above, a compiler panic on `max` of `u128`, and new packages that import
+  `core:os` (now in `sweep_skipped.txt`). For the WASI build: `mkdtemp`,
+  `fchmod` and `readlinkat` are guarded, and file identity falls back to the
+  path when the host reports inode 0 for everything (the playground's
+  `wasi.js` does), because upstream now tells packages apart by file id.
+  Known gaps after this merge, each with an upstream test that shows it:
+  `"c"` procedures taking `#simd` vectors (`tests/issues/test_issue_wasm_c_vectors`,
+  needs clang), and two `tests/core` packages that overflow the 1 MB shadow
+  stack under the backend where the LLVM build does not, because frames do not
+  share slots between temporaries (`tests/core/slice` sorting 20000-byte
+  elements, `tests/core/encoding/json` at the nesting limit).
+  This merge was done on Windows through WSL: a checkout with CRLF line
+  endings breaks `calls.txt` (every call "produced no output"), so the tests
+  need a checkout with LF.

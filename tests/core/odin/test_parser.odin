@@ -17,7 +17,7 @@ test_parse_demo :: proc(t: ^testing.T) {
 	runtime.DEFAULT_TEMP_ALLOCATOR_TEMP_GUARD()
 
 	pkg, ok := parser.parse_package_from_path(ODIN_ROOT + "examples/demo")
-	
+
 	testing.expect(t, ok, "parser.parse_package_from_path failed")
 
 	for key, value in pkg.files {
@@ -156,6 +156,45 @@ Bar :: struct {x, y: int /* c4 */} // after`,
 	testing.expect_value(t, len(bar.fields.list), 1)
 	expect_comments(t, bar.fields.list[0].docs,    nil)
 	expect_comments(t, bar.fields.list[0].comment, {"/* c4 */"})
+}
+
+// `#soa_split` is a struct field prefix, and not one for parameters
+@test
+test_parse_soa_split_field :: proc(t: ^testing.T) {
+	context.allocator = context.temp_allocator
+	runtime.DEFAULT_TEMP_ALLOCATOR_TEMP_GUARD()
+
+	file := ast.File{
+		fullpath = "test.odin",
+		src = `
+package main
+
+Foo :: struct {
+	#soa_split pos: V,
+	#subtype base:  B,
+	plain:          int,
+}`,
+	}
+	p := parser.default_parser()
+	testing.expect(t, parser.parse_file(&p, &file), "bad parse")
+	testing.expect_value(t, file.syntax_error_count, 0)
+
+	foo := file.decls[0].derived.(^ast.Value_Decl).values[0].derived.(^ast.Struct_Type)
+	testing.expect_value(t, foo.fields.list[0].flags, ast.Field_Flags{.Soa_Split})
+	testing.expect_value(t, foo.fields.list[1].flags, ast.Field_Flags{.Subtype})
+	testing.expect_value(t, foo.fields.list[2].flags, ast.Field_Flags{})
+
+	param := ast.File{
+		fullpath = "param.odin",
+		src = `
+package main
+
+f :: proc(#soa_split v: V) {}`,
+	}
+	q := parser.default_parser()
+	q.err = proc(pos: tokenizer.Pos, format: string, args: ..any) {}
+	parser.parse_file(&q, &param)
+	testing.expect_value(t, param.syntax_error_count, 1)
 }
 
 @test
@@ -534,4 +573,45 @@ test_parse_multiline_triple_ticked_string :: proc(t: ^testing.T) {
 	ok := parser.parse_file(&p, &file)
 	testing.expect(t, ok, "bad parse")
 	testing.expect(t, file.syntax_error_count == 0, "should contain zero errors")
+}
+
+@test
+test_parse_asm_keyword_mnemonic :: proc(t: ^testing.T) {
+	context.allocator = context.temp_allocator
+	runtime.DEFAULT_TEMP_ALLOCATOR_TEMP_GUARD()
+
+	file := ast.File{
+		fullpath = "test.odin",
+		src = `
+package main
+
+read :: asm(port: u16) -> (r: u8, s: u8) [port = %dx, r = %al, #volatile] {
+	in
+	mov s, %al
+	in // with a comment
+	mov s, %al
+	in %al, %dx
+}
+		`,
+	}
+
+	p := parser.default_parser()
+	p.err = proc(pos: tokenizer.Pos, format: string, args: ..any) {
+		log.errorf("%s(%d:%d): %s", pos.file, pos.line, pos.column, fmt.tprintf(format, ..args))
+	}
+
+	ok := parser.parse_file(&p, &file)
+	testing.expect(t, ok, "bad parse")
+	testing.expect_value(t, file.syntax_error_count, 0)
+	if !ok || file.syntax_error_count != 0 {
+		return
+	}
+
+	decl := file.decls[0].derived_stmt.(^ast.Value_Decl)
+	tmpl := decl.values[0].derived_expr.(^ast.Asm_Template)
+	operand_counts: [dynamic]int
+	for stmt in tmpl.instructions {
+		append(&operand_counts, len(stmt.derived_stmt.(^ast.Asm_Instruction).operands))
+	}
+	testing.expect_value(t, fmt.tprint(operand_counts[:]), "[0, 2, 0, 2, 2]")
 }
